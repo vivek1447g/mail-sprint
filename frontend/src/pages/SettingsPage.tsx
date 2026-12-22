@@ -12,6 +12,7 @@ import {
   Download,
 } from 'lucide-react';
 import type { AppSettings, ResumeFile } from '../types';
+import { API_BASE_URL } from '../api';
 import { formatBytes } from '../utils/emails';
 
 interface SettingsPageProps {
@@ -246,7 +247,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </button>
                   )}
                   <a
-                    href={`/api/resumes/${r._id}/download`}
+                    href={`${API_BASE_URL}/api/resumes/${r._id}/download`}
                     className="flex h-8 w-8 items-center justify-center rounded-xl bg-white border border-slate-200 text-slate-600"
                     title="Download"
                   >
