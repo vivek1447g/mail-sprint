@@ -1,0 +1,147 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { encryptSecret, decryptSecret } from '../src/services/crypto.js';
+import {
+  isValidEmail,
+  isSafeSmtpHost,
+  normalizeRecipients,
+  parseBulkEmails,
+  stripHeaderControlChars,
+} from '../src/services/emailParser.js';
+import {
+  buildHtmlFromText,
+  escapeHtml,
+  formatEmailAddress,
+  renderTemplateString,
+  sanitizeSubject,
+} from '../src/services/mailer.js';
+import { isAllowedOrigin } from '../src/middleware/security.js';
+
+describe('crypto service', () => {
+  it('round-trips encryption and decryption', () => {
+    const cipher = encryptSecret('abcd efgh ijkl mnop');
+    assert.ok(cipher.includes(':'));
+    assert.equal(cipher.split(':').length, 3);
+    assert.equal(decryptSecret(cipher), 'abcd efgh ijkl mnop');
+  });
+
+  it('produces unique ciphertexts for identical plaintexts (random IV)', () => {
+    const a = encryptSecret('same-secret');
+    const b = encryptSecret('same-secret');
+    assert.notEqual(a, b);
+    assert.equal(decryptSecret(a), decryptSecret(b));
+  });
+
+  it('returns empty string for malformed or tampered ciphertexts', () => {
+    assert.equal(decryptSecret(''), '');
+    assert.equal(decryptSecret('not-valid'), '');
+    assert.equal(decryptSecret('zz:yy:xx'), '');
+    const valid = encryptSecret('secret-value');
+    const [iv, tag, data] = valid.split(':');
+    const flipped = data.slice(0, -1) + (data.endsWith('0') ? '1' : '0');
+    assert.equal(decryptSecret(`${iv}:${tag}:${flipped}`), '');
+  });
+});
+
+describe('emailParser & SSRF checks', () => {
+  it('validates strict emails and rejects header/garbage injection', () => {
+    assert.equal(isValidEmail('hr@acme.com'), true);
+    assert.equal(isValidEmail('first.last+job@sub.domain.co.in'), true);
+    assert.equal(isValidEmail(''), false);
+    assert.equal(isValidEmail('not-an-email'), false);
+    assert.equal(isValidEmail('evil <script>alert(1)</script> hr@acme.com'), false);
+    assert.equal(isValidEmail('hr@acme.com\r\nBcc: victim@evil.com'), false);
+    assert.equal(isValidEmail('hr@acme.com\0extra'), false);
+    assert.equal(isValidEmail(`${'a'.repeat(250)}@example.com`), false);
+  });
+
+  it('strips CRLF/control chars from header values', () => {
+    assert.equal(stripHeaderControlChars("Priya\r\nBcc: evil@x.com\tJr"), 'Priya Bcc: evil@x.com Jr');
+    assert.equal(stripHeaderControlChars('a\0b\nc'), 'a b c');
+  });
+
+  it('extracts unique emails from messy text and strips CRLF in display names', () => {
+    const res = parseBulkEmails(
+      'hr@acme.com, HR@ACME.COM;\n"Alex\r\nBoss" <alex@startup.io>\ntalent@corp.org'
+    );
+    assert.equal(res.length, 3);
+    assert.equal(res[0].email, 'hr@acme.com');
+    assert.equal(res[1].email, 'alex@startup.io');
+    assert.ok(!res[1].name.includes('\r') && !res[1].name.includes('\n'));
+    assert.equal(res[2].email, 'talent@corp.org');
+  });
+
+  it('normalizes and deduplicates recipient lists safely', () => {
+    const out = normalizeRecipients([
+      { email: 'HR@Company.com', name: 'A\r\nB', company: 'Acme\0Corp' },
+      { email: 'hr@company.com', name: 'Duplicate' },
+      { email: 'garbage foo@bar.com' },
+    ]);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].email, 'hr@company.com');
+    assert.equal(out[0].name, 'A B');
+    assert.equal(out[0].company, 'Acme Corp');
+  });
+
+  it('blocks loopback, link-local, metadata, and malformed SMTP hosts (SSRF defense)', () => {
+    assert.equal(isSafeSmtpHost('smtp.gmail.com'), true);
+    assert.equal(isSafeSmtpHost('smtp.office365.com'), true);
+    assert.equal(isSafeSmtpHost('mail.mycompany.dev'), true);
+
+    assert.equal(isSafeSmtpHost('localhost'), false);
+    assert.equal(isSafeSmtpHost('127.0.0.1'), false);
+    assert.equal(isSafeSmtpHost('127.0.0.5'), false);
+    assert.equal(isSafeSmtpHost('169.254.169.254'), false);
+    assert.equal(isSafeSmtpHost('metadata.google.internal'), false);
+    assert.equal(isSafeSmtpHost('0.0.0.0'), false);
+    assert.equal(isSafeSmtpHost('smtp.gmail.com\r\nEHLO evil'), false);
+    assert.equal(isSafeSmtpHost('::1'), false);
+  });
+});
+
+describe('mailer rendering & XSS/header injection defenses', () => {
+  it('renders templates cleanly without interpreting $& replacement patterns', () => {
+    const rendered = renderTemplateString(
+      'Hi {{name}}, applying for {{role}} at {{company}}. {{customNote}}\n• GitHub: {{github}}',
+      { name: 'Riya', company: 'Acme', role: 'Node $& Dev', github: '' }
+    );
+    assert.ok(rendered.includes('Node $& Dev'));
+    assert.ok(!rendered.includes('GitHub:'));
+  });
+
+  it('escapes HTML special chars and prevents attribute injection in links', () => {
+    const html = escapeHtml(`<script>alert("x")</script> 'test' & more`);
+    assert.ok(!html.includes('<script>'));
+    assert.ok(html.includes('&lt;script&gt;'));
+    assert.ok(html.includes('&quot;x&quot;'));
+    assert.ok(html.includes('&#39;test&#39;'));
+
+    const bodyHtml = buildHtmlFromText(
+      'Check <img src=x onerror=alert(1)> and https://example.com/cv).'
+    );
+    assert.ok(!bodyHtml.includes('<img'));
+    assert.ok(bodyHtml.includes('href="https://example.com/cv"'));
+    assert.ok(bodyHtml.includes('rel="noopener noreferrer"'));
+  });
+
+  it('sanitizes email headers and subjects against CRLF/quote breaking', () => {
+    assert.equal(
+      formatEmailAddress('Vivek\r\n"\\<evil>', 'vk@example.com'),
+      '"Vivek evil" <vk@example.com>'
+    );
+    assert.equal(
+      sanitizeSubject('Hello\r\nBcc: victim@evil.com'),
+      'Hello Bcc: victim@evil.com'
+    );
+  });
+});
+
+describe('CORS origin validation', () => {
+  it('allows localhost and private LAN origins in dev, blocks arbitrary origins', () => {
+    assert.equal(isAllowedOrigin(undefined, ['http://localhost:5173'], false), true);
+    assert.equal(isAllowedOrigin('http://localhost:5173', ['http://localhost:5173'], false), true);
+    assert.equal(isAllowedOrigin('http://192.168.1.42:5173', ['http://localhost:5173'], false), true);
+    assert.equal(isAllowedOrigin('https://evil.example.com', ['http://localhost:5173'], false), false);
+    assert.equal(isAllowedOrigin('http://192.168.1.42:5173', ['http://localhost:5173'], true), false);
+  });
+});

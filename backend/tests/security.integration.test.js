@@ -1,0 +1,246 @@
+import { before, after, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import 'dotenv/config';
+import mongoose from 'mongoose';
+import { createApp } from '../src/server.js';
+import { connectDB } from '../src/config/db.js';
+import { Contact } from '../src/models/Contact.js';
+import { Campaign } from '../src/models/Campaign.js';
+import { Resume } from '../src/models/Resume.js';
+import { Settings } from '../src/models/Settings.js';
+
+let server;
+let baseUrl;
+let originalSettingsSnapshot;
+
+before(async () => {
+  process.env.NODE_ENV = 'test';
+  await connectDB();
+  originalSettingsSnapshot = await Settings.findOne({ singletonKey: 'default' }).lean();
+  const app = createApp();
+  await new Promise((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      baseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  // Restore original settings if any test touched them
+  if (originalSettingsSnapshot) {
+    await Settings.replaceOne({ singletonKey: 'default' }, originalSettingsSnapshot, {
+      upsert: true,
+    });
+  }
+  if (server) {
+    await new Promise((resolve) => server.close(resolve));
+  }
+  await mongoose.disconnect();
+});
+
+describe('Security headers & CORS hardening', () => {
+  it('sets defensive headers and hides X-Powered-By', async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-powered-by'), null);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  });
+
+  it('blocks unauthorized cross-origin browser requests', async () => {
+    const res = await fetch(`${baseUrl}/api/templates`, {
+      headers: { Origin: 'https://malicious-site.example' },
+    });
+    assert.equal(res.status, 403);
+  });
+});
+
+describe('Input validation & injection defenses', () => {
+  it('rejects invalid Mongo ObjectIds across routes with 400 (no 500 stack leak)', async () => {
+    for (const [method, url] of [
+      ['GET', '/api/templates/not-an-id'],
+      ['PUT', '/api/contacts/not-an-id'],
+      ['DELETE', '/api/contacts/not-an-id'],
+      ['GET', '/api/campaigns/not-an-id'],
+      ['GET', '/api/resumes/not-an-id/download'],
+    ]) {
+      const res = await fetch(`${baseUrl}${url}`, { method });
+      assert.equal(res.status, 400, `Expected 400 for ${method} ${url}, got ${res.status}`);
+      const json = await res.json();
+      assert.ok(!json.stack);
+    }
+  });
+
+  it('ignores NoSQL query operator objects in contact filters', async () => {
+    const res = await fetch(`${baseUrl}/api/contacts?group[$ne]=foo&search[$gt]=bar`);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.ok(Array.isArray(data));
+  });
+
+  it('rejects spoofed bulk-delete IDs', async () => {
+    const res = await fetch(`${baseUrl}/api/contacts/bulk-delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ['not-valid-id'] }),
+    });
+    assert.equal(res.status, 400);
+  });
+
+  it('rejects header-injected email addresses on contacts & campaigns', async () => {
+    const cRes = await fetch(`${baseUrl}/api/contacts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'hr@acme.com\r\nBcc: evil@attacker.com' }),
+    });
+    assert.equal(cRes.status, 400);
+
+    const campRes = await fetch(`${baseUrl}/api/campaigns/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'Hi',
+        body: 'Test',
+        mode: 'dry-run',
+        recipients: [{ email: 'evil <script> hr@acme.com' }],
+      }),
+    });
+    assert.equal(campRes.status, 400);
+  });
+
+  it('rejects SSRF SMTP hostnames and invalid fromEmail in settings', async () => {
+    for (const badHost of ['localhost', '127.0.0.1', '169.254.169.254', 'metadata.google.internal']) {
+      const res = await fetch(`${baseUrl}/api/settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ smtp: { host: badHost } }),
+      });
+      assert.equal(res.status, 400, `Expected 400 for SSRF host ${badHost}`);
+    }
+
+    const badFrom = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ smtp: { fromEmail: 'a@b.com\r\nBcc: x@y.com' } }),
+    });
+    assert.equal(badFrom.status, 400);
+  });
+});
+
+describe('File upload security (MIME spoofing & magic bytes)', () => {
+  it('blocks .html file even when Content-Type is spoofed as application/pdf', async () => {
+    const fd = new FormData();
+    const blob = new Blob(['<script>alert(1)</script>'], { type: 'application/pdf' });
+    fd.append('file', blob, 'evil.html');
+
+    const res = await fetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
+    assert.equal(res.status, 400);
+  });
+
+  it('blocks fake .pdf file whose contents lack %PDF magic bytes', async () => {
+    const fd = new FormData();
+    const blob = new Blob(['MZ fake executable contents'], { type: 'application/pdf' });
+    fd.append('file', blob, 'fake.pdf');
+
+    const res = await fetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
+    assert.equal(res.status, 400);
+    const json = await res.json();
+    assert.match(json.error, /do not match a valid PDF/i);
+  });
+
+  it('accepts a genuine PDF upload, serves with nosniff, and cleans up cleanly', async () => {
+    const minimalPdf = '%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n';
+    const fd = new FormData();
+    const blob = new Blob([minimalPdf], { type: 'application/pdf' });
+    fd.append('file', blob, '../evil"resume.pdf');
+
+    const uploadRes = await fetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
+    assert.equal(uploadRes.status, 201);
+    const uploaded = await uploadRes.json();
+    assert.ok(!uploaded.originalName.includes('..'));
+    assert.ok(!uploaded.originalName.includes('"'));
+    assert.ok(!uploaded.storedName.includes('/'));
+
+    const dlRes = await fetch(`${baseUrl}/api/resumes/${uploaded._id}/download`);
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(dlRes.headers.get('content-disposition') || '', /attachment/i);
+
+    const delRes = await fetch(`${baseUrl}/api/resumes/${uploaded._id}`, { method: 'DELETE' });
+    assert.equal(delRes.status, 200);
+    assert.equal(await Resume.findById(uploaded._id), null);
+  });
+});
+
+describe('End-to-end contact & dry-run campaign lifecycle', () => {
+  it('creates contact, runs dry-run campaign, blocks delete while active, then cleans up', async () => {
+    const email = `sec-test-${Date.now()}@example.test`;
+    const cRes = await fetch(`${baseUrl}/api/contacts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, name: 'Test\r\nHR', company: 'SafeCorp' }),
+    });
+    assert.equal(cRes.status, 201);
+    const contact = await cRes.json();
+    assert.equal(contact.name, 'Test HR');
+
+    const campRes = await fetch(`${baseUrl}/api/campaigns/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'App\r\nInjected: yes for {{role}} at {{company}}',
+        body: 'Hello {{name}}, check https://example.com',
+        roleOverride: 'Backend Engineer',
+        mode: 'dry-run',
+        delayMs: 150,
+        recipients: [{ email, name: contact.name, company: 'SafeCorp' }],
+      }),
+    });
+    assert.equal(campRes.status, 202);
+    const campaign = await campRes.json();
+    assert.ok(!campaign.subject.includes('\r') && !campaign.subject.includes('\n'));
+
+    // Poll to completion
+    let finalCamp = campaign;
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      const p = await fetch(`${baseUrl}/api/campaigns/${campaign._id}`);
+      finalCamp = await p.json();
+      if (['completed', 'partial', 'failed'].includes(finalCamp.status)) break;
+    }
+    assert.equal(finalCamp.status, 'completed');
+    assert.equal(finalCamp.sentCount, 1);
+
+    // Cleanup
+    await Campaign.findByIdAndDelete(campaign._id);
+    await Contact.findByIdAndDelete(contact._id);
+  });
+});
+
+describe('Settings secret masking & Gmail space stripping', () => {
+  it('strips spaces from Gmail App Password and never exposes it in API responses', async () => {
+    const putRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        smtp: {
+          provider: 'gmail',
+          host: 'smtp.gmail.com',
+          port: 465,
+          secure: true,
+          user: 'tester@gmail.com',
+          pass: 'abcd efgh ijkl mnop',
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const json = await putRes.json();
+    assert.equal(json.smtp.hasPassword, true);
+    assert.equal(json.smtp.pass, undefined);
+    assert.equal(json.smtp.encryptedPass, undefined);
+    assert.ok(!JSON.stringify(json).includes('abcd'));
+  });
+});
