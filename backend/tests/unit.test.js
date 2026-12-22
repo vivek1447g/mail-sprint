@@ -16,6 +16,7 @@ import {
   sanitizeSubject,
 } from '../src/services/mailer.js';
 import { isAllowedOrigin } from '../src/middleware/security.js';
+import { getHealthCronUrl } from '../src/services/healthCron.js';
 
 describe('crypto service', () => {
   it('round-trips encryption and decryption', () => {
@@ -143,5 +144,31 @@ describe('CORS origin validation', () => {
     assert.equal(isAllowedOrigin('http://192.168.1.42:5173', ['http://localhost:5173'], false), true);
     assert.equal(isAllowedOrigin('https://evil.example.com', ['http://localhost:5173'], false), false);
     assert.equal(isAllowedOrigin('http://192.168.1.42:5173', ['http://localhost:5173'], true), false);
+  });
+});
+
+describe('healthCron URL resolution', () => {
+  it('resolves local, RENDER_EXTERNAL_URL, and explicit HEALTH_CRON_URL', () => {
+    const prevCron = process.env.HEALTH_CRON_URL;
+    const prevRender = process.env.RENDER_EXTERNAL_URL;
+    try {
+      delete process.env.HEALTH_CRON_URL;
+      delete process.env.RENDER_EXTERNAL_URL;
+      assert.equal(getHealthCronUrl(5000), 'http://127.0.0.1:5000/api/health');
+
+      process.env.RENDER_EXTERNAL_URL = 'https://mail-sprint.onrender.com/';
+      assert.equal(getHealthCronUrl(5000), 'https://mail-sprint.onrender.com/api/health');
+
+      process.env.HEALTH_CRON_URL = 'https://custom.example.com';
+      assert.equal(getHealthCronUrl(5000), 'https://custom.example.com/api/health');
+
+      process.env.HEALTH_CRON_URL = 'https://custom.example.com/api/health';
+      assert.equal(getHealthCronUrl(5000), 'https://custom.example.com/api/health');
+    } finally {
+      if (prevCron === undefined) delete process.env.HEALTH_CRON_URL;
+      else process.env.HEALTH_CRON_URL = prevCron;
+      if (prevRender === undefined) delete process.env.RENDER_EXTERNAL_URL;
+      else process.env.RENDER_EXTERNAL_URL = prevRender;
+    }
   });
 });

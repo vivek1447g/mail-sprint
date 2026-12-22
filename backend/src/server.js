@@ -13,6 +13,7 @@ import settingsRouter from './routes/settings.js';
 import resumesRouter from './routes/resumes.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { isAllowedOrigin, securityHeaders } from './middleware/security.js';
+import { startHealthCron } from './services/healthCron.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -85,6 +86,7 @@ if (isMainModule) {
     .then(() => {
       app.listen(PORT, '0.0.0.0', () => {
         console.log(`Auto_Mailer API running on http://localhost:${PORT}`);
+        startHealthCron(PORT);
       });
     })
     .catch((err) => {
