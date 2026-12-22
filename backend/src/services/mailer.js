@@ -185,6 +185,9 @@ export async function processCampaignInBackground(campaignId) {
 
     if (!isDryRun) {
       if (!smtpConfig.isConfigured) {
+        console.warn(
+          `[mailer] FAILED campaign=${id} reason="SMTP credentials not configured" (${new Date().toISOString()})`
+        );
         campaign.status = 'failed';
         campaign.completedAt = new Date();
         for (const r of campaign.recipients) {
@@ -262,6 +265,9 @@ export async function processCampaignInBackground(campaignId) {
           recipient.sentAt = new Date();
           recipient.messageId = `dry-run-${Date.now()}-${i}`;
           recipient.error = '';
+          console.log(
+            `[mailer] SIMULATED campaign=${id} to=${recipient.email} subject="${renderedSubject}" (${recipient.sentAt.toISOString()})`
+          );
         } else {
           const info = await transporter.sendMail({
             from: formatEmailAddress(smtpConfig.fromName, smtpConfig.fromEmail || smtpConfig.user),
@@ -276,6 +282,9 @@ export async function processCampaignInBackground(campaignId) {
           recipient.sentAt = new Date();
           recipient.messageId = info.messageId || '';
           recipient.error = '';
+          console.log(
+            `[mailer] SENT campaign=${id} to=${recipient.email} subject="${renderedSubject}" messageId=${recipient.messageId || 'n/a'} smtp=${smtpConfig.host}:${smtpConfig.port} (${recipient.sentAt.toISOString()})`
+          );
         }
 
         // Update matching saved contact's send metadata if it exists
@@ -288,6 +297,9 @@ export async function processCampaignInBackground(campaignId) {
         recipient.error = stripHeaderControlChars(err?.message || 'Failed to send email').slice(
           0,
           250
+        );
+        console.error(
+          `[mailer] FAILED campaign=${id} to=${recipient.email} code=${err?.code || 'n/a'} smtp=${smtpConfig.host}:${smtpConfig.port} error="${recipient.error}" (${new Date().toISOString()})`
         );
       }
 

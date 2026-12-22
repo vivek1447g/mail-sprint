@@ -150,6 +150,8 @@ router.put('/', async (req, res, next) => {
 });
 
 router.post('/test-smtp', testSmtpLimiter, async (req, res) => {
+  let testTarget = 'unknown';
+  let smtpTarget = 'unconfigured';
   try {
     const testSchema = z.object({
       toEmail: z
@@ -159,11 +161,16 @@ router.post('/test-smtp', testSmtpLimiter, async (req, res) => {
         .refine(isValidEmail, 'Enter a valid destination email address'),
     });
     const { toEmail } = testSchema.parse(req.body);
+    testTarget = toEmail;
 
     const settings = await getOrCreateSettings();
     const smtpConfig = resolveSmtpConfig(settings);
+    smtpTarget = `${smtpConfig.host}:${smtpConfig.port}`;
 
     if (!smtpConfig.isConfigured) {
+      console.warn(
+        `[mailer] TEST FAILED to=${testTarget} reason="SMTP credentials not configured" (${new Date().toISOString()})`
+      );
       return res.status(400).json({
         error: 'SMTP host, user, and app password are required before running a connection test.',
       });
@@ -182,6 +189,9 @@ router.post('/test-smtp', testSmtpLimiter, async (req, res) => {
         html: buildHtmlFromText(bodyText),
       });
 
+      console.log(
+        `[mailer] TEST SENT to=${toEmail} messageId=${info.messageId || 'n/a'} smtp=${smtpTarget} (${new Date().toISOString()})`
+      );
       res.json({ success: true, messageId: info.messageId, toEmail });
     } finally {
       transporter.close();
@@ -192,6 +202,9 @@ router.post('/test-smtp', testSmtpLimiter, async (req, res) => {
         ? (err.issues || err.errors)?.[0]?.message || 'Enter a valid destination email address'
         : err?.message || 'SMTP verification failed. Check your host, port, email, and App Password.'
     ).slice(0, 250);
+    console.error(
+      `[mailer] TEST FAILED to=${testTarget} code=${err?.code || 'n/a'} smtp=${smtpTarget} error="${message}" (${new Date().toISOString()})`
+    );
     res.status(400).json({ error: message });
   }
 });
