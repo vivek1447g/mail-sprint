@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: mail-sprint
+    runtime: node
+    plan: free
+    buildCommand: npm --prefix backend install && npm --prefix frontend install --include=dev && npm --prefix frontend run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: ENCRYPTION_SECRET
+        generateValue: true
+      - key: HEALTH_CRON_ENABLED
+        value: "true"
+      - key: HEALTH_CRON_SCHEDULE
+        value: "*/3 * * * *"
