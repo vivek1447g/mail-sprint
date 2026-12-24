@@ -124,16 +124,22 @@ export const api = {
   getSettings: () => request<AppSettings>('/api/settings'),
   updateSettings: (payload: {
     profile?: Partial<AppSettings['profile']>;
-    smtp?: Partial<AppSettings['smtp']> & { pass?: string; clearPassword?: boolean };
+    gmail?: Partial<AppSettings['gmail']> & {
+      clientSecret?: string;
+      refreshToken?: string;
+      clearSecrets?: boolean;
+    };
     sending?: Partial<AppSettings['sending']>;
   }) =>
     request<AppSettings>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  testSmtp: (toEmail: string) =>
+  getGmailAuthUrl: () =>
+    request<{ authUrl: string; redirectUri: string }>('/api/settings/gmail/auth-url'),
+  testEmail: (toEmail: string) =>
     request<{ success: boolean; messageId: string; toEmail: string }>(
-      '/api/settings/test-smtp',
+      '/api/settings/test-email',
       {
         method: 'POST',
         body: JSON.stringify({ toEmail }),

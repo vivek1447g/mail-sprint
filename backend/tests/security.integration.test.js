@@ -111,20 +111,20 @@ describe('Input validation & injection defenses', () => {
     assert.equal(campRes.status, 400);
   });
 
-  it('rejects SSRF SMTP hostnames and invalid fromEmail in settings', async () => {
-    for (const badHost of ['localhost', '127.0.0.1', '169.254.169.254', 'metadata.google.internal']) {
+  it('rejects invalid redirectUri and header-injected fromEmail in Gmail settings', async () => {
+    for (const badUri of ['javascript:alert(1)', 'ftp://evil.com/cb', 'not-a-url']) {
       const res = await fetch(`${baseUrl}/api/settings`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ smtp: { host: badHost } }),
+        body: JSON.stringify({ gmail: { redirectUri: badUri } }),
       });
-      assert.equal(res.status, 400, `Expected 400 for SSRF host ${badHost}`);
+      assert.equal(res.status, 400, `Expected 400 for redirectUri ${badUri}`);
     }
 
     const badFrom = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ smtp: { fromEmail: 'a@b.com\r\nBcc: x@y.com' } }),
+      body: JSON.stringify({ gmail: { fromEmail: 'a@b.com\r\nBcc: x@y.com' } }),
     });
     assert.equal(badFrom.status, 400);
   });
@@ -218,29 +218,66 @@ describe('End-to-end contact & dry-run campaign lifecycle', () => {
     await Campaign.findByIdAndDelete(campaign._id);
     await Contact.findByIdAndDelete(contact._id);
   });
+
+  it('auto-saves newly added campaign recipients to Contacts without duplicating existing ones', async () => {
+    const newEmail = `autosave-${Date.now()}@example.test`;
+    const campRes = await fetch(`${baseUrl}/api/campaigns/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'Auto-save test',
+        body: 'Hi there',
+        mode: 'dry-run',
+        delayMs: 50,
+        recipients: [{ email: newEmail, name: 'Auto HR', company: 'NewCo' }],
+      }),
+    });
+    assert.equal(campRes.status, 202);
+    const campaign = await campRes.json();
+
+    const savedContact = await Contact.findOne({ email: newEmail });
+    assert.ok(savedContact, 'Expected recipient email to be auto-saved in Contacts');
+    assert.equal(savedContact.name, 'Auto HR');
+    assert.equal(savedContact.company, 'NewCo');
+
+    // Wait briefly so background runner finishes before cleanup
+    for (let i = 0; i < 20; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const p = await fetch(`${baseUrl}/api/campaigns/${campaign._id}`);
+      const c = await p.json();
+      if (['completed', 'partial', 'failed'].includes(c.status)) break;
+    }
+
+    await Campaign.findByIdAndDelete(campaign._id);
+    await Contact.findByIdAndDelete(savedContact._id);
+  });
 });
 
-describe('Settings secret masking & Gmail space stripping', () => {
-  it('strips spaces from Gmail App Password and never exposes it in API responses', async () => {
+describe('Settings OAuth2 secret masking', () => {
+  it('encrypts Gmail clientSecret and refreshToken and never exposes them in API responses', async () => {
     const putRes = await fetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        smtp: {
-          provider: 'gmail',
-          host: 'smtp.gmail.com',
-          port: 465,
-          secure: true,
+        gmail: {
           user: 'tester@gmail.com',
-          pass: 'abcd efgh ijkl mnop',
+          clientId: 'test-client-id.apps.googleusercontent.com',
+          clientSecret: 'super-secret-oauth-client-secret',
+          refreshToken: '1//0g-test-refresh-token-value',
+          redirectUri: 'https://developers.google.com/oauthplayground',
         },
       }),
     });
     assert.equal(putRes.status, 200);
     const json = await putRes.json();
-    assert.equal(json.smtp.hasPassword, true);
-    assert.equal(json.smtp.pass, undefined);
-    assert.equal(json.smtp.encryptedPass, undefined);
-    assert.ok(!JSON.stringify(json).includes('abcd'));
+    assert.equal(json.gmail.hasClientSecret, true);
+    assert.equal(json.gmail.hasRefreshToken, true);
+    assert.equal(json.gmail.isConfigured, true);
+    assert.equal(json.gmail.clientSecret, undefined);
+    assert.equal(json.gmail.refreshToken, undefined);
+    assert.equal(json.gmail.encryptedClientSecret, undefined);
+    assert.equal(json.gmail.encryptedRefreshToken, undefined);
+    assert.ok(!JSON.stringify(json).includes('super-secret'));
+    assert.ok(!JSON.stringify(json).includes('0g-test-refresh'));
   });
 });

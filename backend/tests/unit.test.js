@@ -10,6 +10,8 @@ import {
 } from '../src/services/emailParser.js';
 import {
   buildHtmlFromText,
+  buildRawMimeMessage,
+  encodeBase64Url,
   escapeHtml,
   formatEmailAddress,
   renderTemplateString,
@@ -134,6 +136,36 @@ describe('mailer rendering & XSS/header injection defenses', () => {
       sanitizeSubject('Hello\r\nBcc: victim@evil.com'),
       'Hello Bcc: victim@evil.com'
     );
+  });
+
+  it('builds valid RFC 2822 MIME messages with UTF-8 subjects, HTML, and attachments', () => {
+    const raw = buildRawMimeMessage({
+      from: '"MailSprint" <me@gmail.com>',
+      to: '"HR" <hr@acme.com>',
+      subject: 'Job Application — Vivek',
+      text: 'Hello plain text',
+      html: '<p>Hello HTML</p>',
+      attachments: [
+        {
+          filename: 'resume.pdf',
+          contentType: 'application/pdf',
+          content: Buffer.from('%PDF-1.4 test'),
+        },
+      ],
+    });
+
+    assert.ok(raw.includes('From: "MailSprint" <me@gmail.com>'));
+    assert.ok(raw.includes('To: "HR" <hr@acme.com>'));
+    assert.ok(raw.includes('Subject: =?UTF-8?B?'));
+    assert.ok(raw.includes('multipart/mixed'));
+    assert.ok(raw.includes('multipart/alternative'));
+    assert.ok(raw.includes('filename="resume.pdf"'));
+    assert.ok(raw.includes(Buffer.from('%PDF-1.4 test').toString('base64')));
+
+    const b64url = encodeBase64Url(raw);
+    assert.ok(!b64url.includes('+'));
+    assert.ok(!b64url.includes('/'));
+    assert.ok(!b64url.endsWith('='));
   });
 });
 

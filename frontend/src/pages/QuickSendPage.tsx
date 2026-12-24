@@ -51,6 +51,7 @@ interface QuickSendPageProps {
     mode: 'live' | 'dry-run';
     recipients: RecipientInput[];
   }) => Promise<void>;
+  onAutoSaveContacts: (list: RecipientInput[]) => Promise<void>;
   onRetryFailed: (campaignId: string) => Promise<void>;
   onNavigate: (tab: TabKey) => void;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
@@ -68,6 +69,7 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
   activeCampaign,
   onClearActiveCampaign,
   onLaunchCampaign,
+  onAutoSaveContacts,
   onRetryFailed,
   onNavigate,
   notify,
@@ -178,8 +180,13 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
 
     if (fresh.length > 0) {
       onChangeRecipients([...recipients, ...fresh]);
+      void onAutoSaveContacts(fresh);
+      const savedSet = new Set(contacts.map((c) => c.email.toLowerCase()));
+      const newContactCount = fresh.filter((r) => !savedSet.has(r.email.toLowerCase())).length;
       notify(
-        `Added ${fresh.length} email${fresh.length > 1 ? 's' : ''}${dupCount ? ` (${dupCount} already added)` : ''}`,
+        `Added ${fresh.length} email${fresh.length > 1 ? 's' : ''}${
+          newContactCount ? ` · ${newContactCount} saved to Contacts` : ''
+        }${dupCount ? ` (${dupCount} already added)` : ''}`,
         'success'
       );
     } else {
@@ -256,8 +263,8 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
       return;
     }
 
-    if (sendMode === 'live' && !settings.smtp.isConfigured) {
-      notify('Configure SMTP in Settings first, or switch to Dry-Run mode.', 'error');
+    if (sendMode === 'live' && !settings.gmail.isConfigured) {
+      notify('Configure Gmail API OAuth2 in Settings first, or switch to Dry-Run mode.', 'error');
       return;
     }
 
@@ -309,7 +316,7 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
               <div className="min-w-0">
                 <p className="truncate text-sm font-bold">{activeCampaign.templateName}</p>
                 <p className="text-[11px] text-indigo-100">
-                  {activeCampaign.mode === 'dry-run' ? 'Test / Dry-Run' : 'Live SMTP'} ·{' '}
+                  {activeCampaign.mode === 'dry-run' ? 'Test / Dry-Run' : 'Gmail API'} ·{' '}
                   {activeCampaign.sentCount + activeCampaign.failedCount}/{activeCampaign.totalCount}{' '}
                   processed
                 </p>
@@ -402,13 +409,13 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
         </button>
       </div>
 
-      {sendMode === 'live' && !settings.smtp.isConfigured && (
+      {sendMode === 'live' && !settings.gmail.isConfigured && (
         <button
           type="button"
           onClick={() => onNavigate('settings')}
           className="flex w-full items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-left text-xs font-medium text-amber-900"
         >
-          <span>Add your Gmail App Password in Settings to send live emails.</span>
+          <span>Add your Gmail API OAuth2 credentials in Settings (or env vars) to send live emails.</span>
           <span className="ml-2 shrink-0 font-bold text-amber-700 underline">Setup</span>
         </button>
       )}
@@ -915,7 +922,7 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
             <strong>Template:</strong> {useCustomText ? 'Edited Template' : activeTemplate?.name}
           </p>
           <p>
-            <strong>From:</strong> {settings.smtp.fromEmail || settings.smtp.user}
+            <strong>From:</strong> {settings.gmail.fromEmail || settings.gmail.user}
           </p>
           <p>
             <strong>Attachment:</strong> {selectedResume ? selectedResume.originalName : 'None'}

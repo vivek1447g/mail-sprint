@@ -10,9 +10,10 @@ import {
   User,
   Sliders,
   Download,
+  Link2,
 } from 'lucide-react';
 import type { AppSettings, ResumeFile } from '../types';
-import { API_BASE_URL } from '../api';
+import { api, API_BASE_URL } from '../api';
 import { formatBytes } from '../utils/emails';
 
 interface SettingsPageProps {
@@ -20,103 +21,117 @@ interface SettingsPageProps {
   resumes: ResumeFile[];
   onSaveSettings: (payload: {
     profile?: Partial<AppSettings['profile']>;
-    smtp?: Partial<AppSettings['smtp']> & { pass?: string; clearPassword?: boolean };
+    gmail?: Partial<AppSettings['gmail']> & {
+      clientSecret?: string;
+      refreshToken?: string;
+      clearSecrets?: boolean;
+    };
     sending?: Partial<AppSettings['sending']>;
   }) => Promise<void>;
-  onTestSmtp: (toEmail: string) => Promise<void>;
+  onTestEmail: (toEmail: string) => Promise<void>;
   onUploadResume: (file: File, label?: string) => Promise<void>;
   onSetDefaultResume: (id: string) => Promise<void>;
   onDeleteResume: (id: string) => Promise<void>;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
-const SMTP_PRESETS = {
-  gmail: { host: 'smtp.gmail.com', port: 465, secure: true },
-  outlook: { host: 'smtp.office365.com', port: 587, secure: false },
-};
-
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   settings,
   resumes,
   onSaveSettings,
-  onTestSmtp,
+  onTestEmail,
   onUploadResume,
   onSetDefaultResume,
   onDeleteResume,
   notify,
 }) => {
   const [profile, setProfile] = useState(settings.profile);
-  const [provider, setProvider] = useState<'gmail' | 'outlook' | 'custom'>(settings.smtp.provider);
-  const [host, setHost] = useState(settings.smtp.host);
-  const [port, setPort] = useState(String(settings.smtp.port));
-  const [secure, setSecure] = useState(settings.smtp.secure);
-  const [user, setUser] = useState(settings.smtp.user);
-  const [pass, setPass] = useState('');
-  const [fromName, setFromName] = useState(settings.smtp.fromName);
-  const [fromEmail, setFromEmail] = useState(settings.smtp.fromEmail);
+  const [user, setUser] = useState(settings.gmail.user);
+  const [clientId, setClientId] = useState(settings.gmail.clientId);
+  const [clientSecret, setClientSecret] = useState('');
+  const [refreshToken, setRefreshToken] = useState('');
+  const [redirectUri, setRedirectUri] = useState(settings.gmail.redirectUri);
+  const [fromName, setFromName] = useState(settings.gmail.fromName);
+  const [fromEmail, setFromEmail] = useState(settings.gmail.fromEmail);
 
   const [dryRunMode, setDryRunMode] = useState(settings.sending.dryRunMode);
   const [delayMs, setDelayMs] = useState(settings.sending.delayMs);
   const [signature, setSignature] = useState(settings.sending.signature);
 
-  const [testEmail, setTestEmail] = useState(settings.profile.email || settings.smtp.user || '');
+  const [testEmail, setTestEmail] = useState(settings.profile.email || settings.gmail.user || '');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [callbackUri, setCallbackUri] = useState('');
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setProfile(settings.profile);
-    setProvider(settings.smtp.provider);
-    setHost(settings.smtp.host);
-    setPort(String(settings.smtp.port));
-    setSecure(settings.smtp.secure);
-    setUser(settings.smtp.user);
-    setFromName(settings.smtp.fromName);
-    setFromEmail(settings.smtp.fromEmail);
+    setUser(settings.gmail.user);
+    setClientId(settings.gmail.clientId);
+    setRedirectUri(settings.gmail.redirectUri);
+    setFromName(settings.gmail.fromName);
+    setFromEmail(settings.gmail.fromEmail);
     setDryRunMode(settings.sending.dryRunMode);
     setDelayMs(settings.sending.delayMs);
     setSignature(settings.sending.signature);
     if (!testEmail) {
-      setTestEmail(settings.profile.email || settings.smtp.user || '');
+      setTestEmail(settings.profile.email || settings.gmail.user || '');
     }
   }, [settings]);
 
-  const applyPreset = (p: 'gmail' | 'outlook' | 'custom') => {
-    setProvider(p);
-    if (p === 'gmail' || p === 'outlook') {
-      setHost(SMTP_PRESETS[p].host);
-      setPort(String(SMTP_PRESETS[p].port));
-      setSecure(SMTP_PRESETS[p].secure);
-    }
-  };
+  const buildPayload = () => ({
+    profile,
+    gmail: {
+      user: user.trim(),
+      clientId: clientId.trim(),
+      ...(clientSecret.trim() ? { clientSecret: clientSecret.trim() } : {}),
+      ...(refreshToken.trim() ? { refreshToken: refreshToken.trim() } : {}),
+      redirectUri: redirectUri.trim(),
+      fromName: fromName.trim(),
+      fromEmail: fromEmail.trim(),
+    },
+    sending: {
+      dryRunMode,
+      delayMs: Number(delayMs),
+      signature,
+    },
+  });
 
   const handleSave = async () => {
     setSaving(true);
     try {
-      await onSaveSettings({
-        profile,
-        smtp: {
-          provider,
-          host: host.trim(),
-          port: Number(port) || 465,
-          secure,
-          user: user.trim(),
-          ...(pass.trim() ? { pass: pass.trim() } : {}),
-          fromName: fromName.trim(),
-          fromEmail: fromEmail.trim(),
-        },
-        sending: {
-          dryRunMode,
-          delayMs: Number(delayMs),
-          signature,
-        },
-      });
-      setPass('');
+      await onSaveSettings(buildPayload());
+      setClientSecret('');
+      setRefreshToken('');
     } catch {
       // toast already displayed by App.tsx
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleConnectGoogle = async () => {
+    setConnecting(true);
+    try {
+      const hasUnsavedCreds =
+        Boolean(clientSecret.trim()) ||
+        clientId.trim() !== settings.gmail.clientId ||
+        user.trim() !== settings.gmail.user;
+      if (hasUnsavedCreds) {
+        await onSaveSettings(buildPayload());
+        setClientSecret('');
+        setRefreshToken('');
+      }
+      const { authUrl, redirectUri: cbUri } = await api.getGmailAuthUrl();
+      setCallbackUri(cbUri);
+      window.open(authUrl, '_blank', 'noopener,noreferrer');
+      notify('Complete Google sign-in in the new tab to generate your refresh token.', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to start Google sign-in.', 'error');
+    } finally {
+      setConnecting(false);
     }
   };
 
@@ -127,44 +142,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
     setTesting(true);
     try {
-      // Save any unsaved SMTP / profile changes first so Send Test uses what is currently on screen
-      const hasUnsavedSmtp =
-        Boolean(pass.trim()) ||
-        user.trim() !== settings.smtp.user ||
-        host.trim() !== settings.smtp.host ||
-        Number(port) !== settings.smtp.port ||
-        secure !== settings.smtp.secure ||
-        fromName.trim() !== settings.smtp.fromName ||
-        fromEmail.trim() !== settings.smtp.fromEmail ||
-        provider !== settings.smtp.provider;
+      const hasUnsavedGmail =
+        Boolean(clientSecret.trim()) ||
+        Boolean(refreshToken.trim()) ||
+        user.trim() !== settings.gmail.user ||
+        clientId.trim() !== settings.gmail.clientId ||
+        redirectUri.trim() !== settings.gmail.redirectUri ||
+        fromName.trim() !== settings.gmail.fromName ||
+        fromEmail.trim() !== settings.gmail.fromEmail;
 
-      if (hasUnsavedSmtp) {
+      if (hasUnsavedGmail) {
         try {
-          await onSaveSettings({
-            profile,
-            smtp: {
-              provider,
-              host: host.trim(),
-              port: Number(port) || 465,
-              secure,
-              user: user.trim(),
-              ...(pass.trim() ? { pass: pass.trim() } : {}),
-              fromName: fromName.trim(),
-              fromEmail: fromEmail.trim(),
-            },
-            sending: {
-              dryRunMode,
-              delayMs: Number(delayMs),
-              signature,
-            },
-          });
-          setPass('');
+          await onSaveSettings(buildPayload());
+          setClientSecret('');
+          setRefreshToken('');
         } catch {
           return;
         }
       }
 
-      await onTestSmtp(testEmail.trim());
+      await onTestEmail(testEmail.trim());
     } finally {
       setTesting(false);
     }
@@ -187,7 +184,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       <div>
         <h2 className="text-lg font-bold text-slate-900">Settings</h2>
         <p className="text-xs text-slate-500">
-          Your profile, resume PDF, and Gmail/SMTP sender setup
+          Your profile, resume PDF, and Gmail API (OAuth2) sender setup
         </p>
       </div>
 
@@ -240,7 +237,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <button
                       type="button"
                       onClick={() => onSetDefaultResume(r._id)}
-                      className="flex h-8 w-8 items-center justify-center rounded-xl bg-white border border-slate-200 text-amber-600"
+                      className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-amber-600"
                       title="Set as default"
                     >
                       <Star className="h-3.5 w-3.5" />
@@ -248,7 +245,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   )}
                   <a
                     href={`${API_BASE_URL}/api/resumes/${r._id}/download`}
-                    className="flex h-8 w-8 items-center justify-center rounded-xl bg-white border border-slate-200 text-slate-600"
+                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600"
                     title="Download"
                   >
                     <Download className="h-3.5 w-3.5" />
@@ -256,7 +253,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <button
                     type="button"
                     onClick={() => onDeleteResume(r._id)}
-                    className="flex h-8 w-8 items-center justify-center rounded-xl bg-rose-50 border border-rose-200 text-rose-600"
+                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-600"
                     title="Delete"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -299,85 +296,52 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         </div>
       </section>
 
-      {/* 3. SMTP Setup */}
+      {/* 3. Gmail API (OAuth2) Setup */}
       <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
         <div className="mb-3 flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900">
             <ShieldCheck className="h-4 w-4 text-indigo-600" />
-            Email Sender (SMTP)
+            Email Sender (Gmail API / OAuth2)
           </h3>
           <span
             className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-              settings.smtp.isConfigured
+              settings.gmail.isConfigured
                 ? 'bg-emerald-50 text-emerald-700'
                 : 'bg-amber-50 text-amber-700'
             }`}
           >
-            {settings.smtp.isConfigured ? 'Configured' : 'Not set'}
+            {settings.gmail.isConfigured ? 'Configured' : 'Not set'}
           </span>
         </div>
 
-        <div className="mb-3 grid grid-cols-3 gap-2">
-          {(['gmail', 'outlook', 'custom'] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => applyPreset(p)}
-              className={`h-9 rounded-xl text-xs font-bold capitalize transition ${
-                provider === p
-                  ? 'bg-indigo-600 text-white'
-                  : 'border border-slate-200 bg-slate-50 text-slate-600'
-              }`}
-            >
-              {p}
-            </button>
-          ))}
+        <div className="mb-3 rounded-2xl border border-indigo-100 bg-indigo-50/70 p-3 text-xs leading-relaxed text-indigo-900">
+          Sends emails via the <strong>Gmail API over HTTPS (port 443)</strong> — works on Render
+          Free with no App Password needed. Enter your Client ID &amp; Secret, then click{' '}
+          <strong>Connect with Google</strong> to automatically generate a matching Refresh Token.
         </div>
 
-        {provider === 'gmail' && (
-          <div className="mb-3 rounded-2xl border border-indigo-100 bg-indigo-50/70 p-3 text-xs leading-relaxed text-indigo-900">
-            <strong>Gmail Tip:</strong> Enable 2-Step Verification on your Google Account, then
-            generate a 16-character <strong>App Password</strong> and paste it below (never use your
-            normal Gmail password).
-          </div>
-        )}
+        <button
+          type="button"
+          disabled={connecting}
+          onClick={handleConnectGoogle}
+          className="mb-2 flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 px-4 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-60"
+        >
+          <Link2 className="h-4 w-4" />
+          {connecting ? 'Opening Google...' : 'Connect with Google (Auto-Generate Refresh Token)'}
+        </button>
+        <p className="mb-3 text-[11px] leading-relaxed text-slate-500">
+          Make sure this callback URL is added under <strong>Authorized redirect URIs</strong> in
+          Google Cloud Console:{' '}
+          <code className="break-all rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-700">
+            {callbackUri || `${(API_BASE_URL || window.location.origin).replace(/\/+$/, '')}/api/settings/gmail/callback`}
+          </code>
+        </p>
 
         <div className="space-y-3">
-          <div className="grid grid-cols-3 gap-2">
-            <label className="col-span-2 block">
-              <span className="mb-1 block text-xs font-semibold text-slate-600">SMTP Host</span>
-              <input
-                type="text"
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-                className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-slate-600">Port</span>
-              <input
-                type="number"
-                value={port}
-                onChange={(e) => setPort(e.target.value)}
-                className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
-              />
-            </label>
-          </div>
-
-          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={secure}
-              onChange={(e) => setSecure(e.target.checked)}
-              className="h-4 w-4 rounded accent-indigo-600"
-            />
-            Use SSL/TLS (checked for port 465, unchecked for STARTTLS port 587)
-          </label>
-
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1 block text-xs font-semibold text-slate-600">
-                SMTP Username / Email
+                Sender Gmail (MAILER_USER)
               </span>
               <input
                 type="email"
@@ -389,24 +353,71 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </label>
             <label className="block">
               <span className="mb-1 block text-xs font-semibold text-slate-600">
-                App Password{' '}
-                {settings.smtp.hasPassword && (
-                  <span className="font-normal text-emerald-600">(Saved · encrypted)</span>
+                Google Client ID
+              </span>
+              <input
+                type="text"
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                placeholder="xxx.apps.googleusercontent.com"
+                className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-slate-600">
+                Google Client Secret{' '}
+                {settings.gmail.hasClientSecret && (
+                  <span className="font-normal text-emerald-600">(Set)</span>
                 )}
               </span>
               <input
                 type="password"
-                value={pass}
-                onChange={(e) => setPass(e.target.value)}
+                value={clientSecret}
+                onChange={(e) => setClientSecret(e.target.value)}
                 placeholder={
-                  settings.smtp.hasPassword
-                    ? 'Leave blank to keep saved password'
-                    : '16-char Gmail App Password'
+                  settings.gmail.hasClientSecret
+                    ? 'Leave blank to keep current secret'
+                    : 'Paste Google Client Secret'
+                }
+                className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-slate-600">
+                Google Refresh Token{' '}
+                {settings.gmail.hasRefreshToken && (
+                  <span className="font-normal text-emerald-600">(Set)</span>
+                )}
+              </span>
+              <input
+                type="password"
+                value={refreshToken}
+                onChange={(e) => setRefreshToken(e.target.value)}
+                placeholder={
+                  settings.gmail.hasRefreshToken
+                    ? 'Leave blank to keep current token'
+                    : 'Paste Google OAuth2 Refresh Token'
                 }
                 className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
               />
             </label>
           </div>
+
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold text-slate-600">
+              Google Redirect URI
+            </span>
+            <input
+              type="url"
+              value={redirectUri}
+              onChange={(e) => setRedirectUri(e.target.value)}
+              placeholder="https://developers.google.com/oauthplayground"
+              className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </label>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
@@ -420,7 +431,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               />
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs font-semibold text-slate-600">From Email</span>
+              <span className="mb-1 block text-xs font-semibold text-slate-600">
+                From Email (optional)
+              </span>
               <input
                 type="email"
                 value={fromEmail}
@@ -432,7 +445,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </div>
         </div>
 
-        {/* Test SMTP */}
+        {/* Test Gmail API */}
         <div className="mt-4 flex flex-col gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 sm:flex-row">
           <input
             type="email"

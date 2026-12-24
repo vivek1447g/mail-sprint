@@ -139,6 +139,30 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeCampaign, notify]);
 
+  const handleAutoSaveContacts = useCallback(
+    async (list: RecipientInput[]) => {
+      const existing = new Set(contacts.map((c) => c.email.toLowerCase()));
+      const newOnes = list.filter((r) => !existing.has(r.email.toLowerCase()));
+      if (newOnes.length === 0) return;
+      try {
+        await api.bulkImportContacts(
+          newOnes.map((r) => ({
+            email: r.email,
+            name: r.name || '',
+            company: r.company || '',
+            role: r.role || '',
+            customNote: r.customNote || '',
+            group: 'General',
+          }))
+        );
+        setContacts(await api.getContacts());
+      } catch {
+        // non-blocking: backend also auto-saves recipients when sending
+      }
+    },
+    [contacts]
+  );
+
   const handleLaunchCampaign = async (payload: {
     templateId: string | null;
     templateName: string;
@@ -153,6 +177,7 @@ export default function App() {
       const created = await api.sendCampaign(payload);
       setActiveCampaign(created);
       setCampaigns((prev) => [created, ...prev]);
+      api.getContacts().then(setContacts).catch(() => {});
       notify(
         `Sending to ${created.totalCount} email${created.totalCount > 1 ? 's' : ''}...`,
         'info'
@@ -227,13 +252,13 @@ export default function App() {
               <div className="flex items-center gap-1.5 font-semibold text-slate-800">
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    settings.smtp.isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
+                    settings.gmail.isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
                   }`}
                 />
-                {settings.smtp.isConfigured ? 'SMTP Ready' : 'Dry-Run Mode'}
+                {settings.gmail.isConfigured ? 'Gmail API Ready' : 'Dry-Run Mode'}
               </div>
               <p className="mt-0.5 truncate text-[11px] text-slate-500">
-                {settings.smtp.user || 'Add Gmail App Password in Settings'}
+                {settings.gmail.user || 'Add Gmail OAuth2 keys in Settings'}
               </p>
             </div>
           </div>
@@ -259,17 +284,17 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab('settings')}
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                settings.smtp.isConfigured
+                settings.gmail.isConfigured
                   ? 'bg-emerald-50 text-emerald-700'
                   : 'bg-amber-50 text-amber-700'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  settings.smtp.isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
+                  settings.gmail.isConfigured ? 'bg-emerald-500' : 'bg-amber-500'
                 }`}
               />
-              {settings.smtp.isConfigured ? 'SMTP Ready' : 'Setup SMTP'}
+              {settings.gmail.isConfigured ? 'Gmail Ready' : 'Setup Gmail'}
             </button>
           )}
         </div>
@@ -310,6 +335,7 @@ export default function App() {
                 activeCampaign={activeCampaign}
                 onClearActiveCampaign={() => setActiveCampaign(null)}
                 onLaunchCampaign={handleLaunchCampaign}
+                onAutoSaveContacts={handleAutoSaveContacts}
                 onRetryFailed={handleRetryFailed}
                 onNavigate={setActiveTab}
                 notify={notify}
@@ -484,12 +510,12 @@ export default function App() {
                     throw err;
                   }
                 }}
-                onTestSmtp={async (toEmail) => {
+                onTestEmail={async (toEmail) => {
                   try {
-                    await api.testSmtp(toEmail);
+                    await api.testEmail(toEmail);
                     notify(`Test email sent to ${toEmail}!`, 'success');
                   } catch (err) {
-                    notify(err instanceof Error ? err.message : 'SMTP test failed', 'error');
+                    notify(err instanceof Error ? err.message : 'Gmail API test failed', 'error');
                   }
                 }}
                 onUploadResume={async (file, label) => {

@@ -12,17 +12,12 @@ const settingsSchema = new mongoose.Schema(
       portfolio: { type: String, default: '', trim: true },
       experienceSummary: { type: String, default: '', trim: true },
     },
-    smtp: {
-      provider: {
-        type: String,
-        enum: ['gmail', 'outlook', 'custom'],
-        default: 'gmail',
-      },
-      host: { type: String, default: 'smtp.gmail.com', trim: true },
-      port: { type: Number, default: 465 },
-      secure: { type: Boolean, default: true },
+    gmail: {
       user: { type: String, default: '', trim: true },
-      encryptedPass: { type: String, default: '' },
+      clientId: { type: String, default: '', trim: true },
+      encryptedClientSecret: { type: String, default: '' },
+      encryptedRefreshToken: { type: String, default: '' },
+      redirectUri: { type: String, default: '', trim: true },
       fromName: { type: String, default: '', trim: true },
       fromEmail: { type: String, default: '', trim: true },
     },

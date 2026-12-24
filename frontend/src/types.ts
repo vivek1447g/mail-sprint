@@ -100,15 +100,14 @@ export interface UserProfile {
   experienceSummary: string;
 }
 
-export interface SmtpSettings {
-  provider: 'gmail' | 'outlook' | 'custom';
-  host: string;
-  port: number;
-  secure: boolean;
+export interface GmailSettings {
   user: string;
+  clientId: string;
+  redirectUri: string;
   fromName: string;
   fromEmail: string;
-  hasPassword: boolean;
+  hasClientSecret: boolean;
+  hasRefreshToken: boolean;
   isConfigured: boolean;
 }
 
@@ -120,7 +119,7 @@ export interface SendingSettings {
 
 export interface AppSettings {
   profile: UserProfile;
-  smtp: SmtpSettings;
+  gmail: GmailSettings;
   sending: SendingSettings;
 }
 

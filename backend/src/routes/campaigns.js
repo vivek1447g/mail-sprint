@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import { Campaign } from '../models/Campaign.js';
+import { Contact } from '../models/Contact.js';
 import { Resume } from '../models/Resume.js';
 import { Template } from '../models/Template.js';
 import {
@@ -13,7 +14,7 @@ import {
   getOrCreateSettings,
   isCampaignActive,
   processCampaignInBackground,
-  resolveSmtpConfig,
+  resolveGmailConfig,
 } from '../services/mailer.js';
 import { createRateLimiter } from '../middleware/security.js';
 
@@ -76,14 +77,37 @@ router.post('/send', sendLimiter, async (req, res, next) => {
       return res.status(400).json({ error: 'No valid recipient email addresses provided.' });
     }
 
+    // Automatically save any newly added recipient emails to Contacts
+    const contactOps = recipients.map((r) => ({
+      updateOne: {
+        filter: { email: r.email },
+        update: {
+          $setOnInsert: {
+            email: r.email,
+            name: r.name || '',
+            company: r.company || '',
+            role: r.role || '',
+            group: 'General',
+            customNote: r.customNote || '',
+          },
+        },
+        upsert: true,
+      },
+    }));
+    if (contactOps.length > 0) {
+      await Contact.bulkWrite(contactOps, { ordered: false }).catch((err) => {
+        console.warn('[contacts] Auto-save on send failed:', err?.message || err);
+      });
+    }
+
     const settings = await getOrCreateSettings();
-    const smtpConfig = resolveSmtpConfig(settings);
+    const gmailConfig = resolveGmailConfig(settings);
     const mode = parsed.mode || (settings.sending?.dryRunMode ? 'dry-run' : 'live');
 
-    if (mode === 'live' && !smtpConfig.isConfigured) {
+    if (mode === 'live' && !gmailConfig.isConfigured) {
       return res.status(400).json({
         error:
-          'SMTP credentials are not configured yet. Open Settings to add your Gmail App Password (or enable Test / Dry-Run mode).',
+          'Gmail API OAuth2 credentials are not configured yet. Open Settings or set MAILER_USER, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REFRESH_TOKEN (or enable Dry-Run mode).',
       });
     }
 
@@ -173,10 +197,10 @@ router.post('/:id/retry-failed', sendLimiter, async (req, res, next) => {
     }
 
     const settings = await getOrCreateSettings();
-    const smtpConfig = resolveSmtpConfig(settings);
-    if (campaign.mode === 'live' && !smtpConfig.isConfigured) {
+    const gmailConfig = resolveGmailConfig(settings);
+    if (campaign.mode === 'live' && !gmailConfig.isConfigured) {
       return res.status(400).json({
-        error: 'SMTP credentials are not configured yet. Update Settings before retrying.',
+        error: 'Gmail API credentials are not configured yet. Update Settings before retrying.',
       });
     }
 
