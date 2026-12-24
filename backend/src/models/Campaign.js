@@ -22,6 +22,12 @@ const recipientLogSchema = new mongoose.Schema(
 
 const campaignSchema = new mongoose.Schema(
   {
+    ownerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
     templateId: { type: mongoose.Schema.Types.ObjectId, ref: 'Template', default: null },
     templateName: { type: String, default: 'Custom Email' },
     subject: { type: String, required: true },

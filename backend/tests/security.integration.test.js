@@ -8,14 +8,17 @@ import { Contact } from '../src/models/Contact.js';
 import { Campaign } from '../src/models/Campaign.js';
 import { Resume } from '../src/models/Resume.js';
 import { Settings } from '../src/models/Settings.js';
+import { Template } from '../src/models/Template.js';
 import { User } from '../src/models/User.js';
 import { hashPassword, signAuthToken } from '../src/services/auth.js';
 
 let server;
 let baseUrl;
-let originalSettingsSnapshot;
 let testUser;
+let secondUser;
 let authHeaders;
+let secondAuthHeaders;
+let prevOpenSignup;
 
 function authedFetch(url, options = {}) {
   return fetch(url, {
@@ -27,18 +30,37 @@ function authedFetch(url, options = {}) {
   });
 }
 
+function secondFetch(url, options = {}) {
+  return fetch(url, {
+    ...options,
+    headers: {
+      ...secondAuthHeaders,
+      ...(options.headers || {}),
+    },
+  });
+}
+
 before(async () => {
   process.env.NODE_ENV = 'test';
+  prevOpenSignup = process.env.ALLOW_OPEN_SIGNUP;
   await connectDB();
-  originalSettingsSnapshot = await Settings.findOne({ singletonKey: 'default' }).lean();
+
+  const stamp = Date.now();
   testUser = await User.create({
     name: 'Test Owner',
-    email: `sec-owner-${Date.now()}@example.test`,
+    email: `sec-owner-${stamp}@example.test`,
     passwordHash: hashPassword('TestPassword!123'),
     role: 'owner',
   });
-  const token = signAuthToken(testUser);
-  authHeaders = { Authorization: `Bearer ${token}` };
+  secondUser = await User.create({
+    name: 'Second User',
+    email: `sec-user-${stamp}@example.test`,
+    passwordHash: hashPassword('SecondPass!123'),
+    role: 'user',
+  });
+
+  authHeaders = { Authorization: `Bearer ${signAuthToken(testUser)}` };
+  secondAuthHeaders = { Authorization: `Bearer ${signAuthToken(secondUser)}` };
 
   const app = createApp();
   await new Promise((resolve) => {
@@ -51,14 +73,19 @@ before(async () => {
 });
 
 after(async () => {
-  // Restore original settings if any test touched them
-  if (originalSettingsSnapshot) {
-    await Settings.replaceOne({ singletonKey: 'default' }, originalSettingsSnapshot, {
-      upsert: true,
-    });
-  }
-  if (testUser?._id) {
-    await User.findByIdAndDelete(testUser._id);
+  if (prevOpenSignup === undefined) delete process.env.ALLOW_OPEN_SIGNUP;
+  else process.env.ALLOW_OPEN_SIGNUP = prevOpenSignup;
+
+  const testIds = [testUser?._id, secondUser?._id].filter(Boolean);
+  if (testIds.length > 0) {
+    await Promise.all([
+      Contact.deleteMany({ ownerId: { $in: testIds } }),
+      Campaign.deleteMany({ ownerId: { $in: testIds } }),
+      Resume.deleteMany({ ownerId: { $in: testIds } }),
+      Template.deleteMany({ ownerId: { $in: testIds } }),
+      Settings.deleteMany({ ownerId: { $in: testIds } }),
+      User.deleteMany({ _id: { $in: testIds } }),
+    ]);
   }
   if (server) {
     await new Promise((resolve) => server.close(resolve));
@@ -121,6 +148,7 @@ describe('Authentication & multi-device session security', () => {
     });
     assert.equal(meRes.status, 200);
 
+    process.env.ALLOW_OPEN_SIGNUP = 'false';
     const closedSignup = await fetch(`${baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -134,6 +162,72 @@ describe('Authentication & multi-device session security', () => {
 
     const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' });
     assert.equal(logoutRes.status, 200);
+  });
+
+  it('strictly isolates contacts, templates, campaigns, resumes, and settings per user while sharing predefined templates', async () => {
+    const sharedEmail = `shared-hr-${Date.now()}@example.test`;
+
+    // User A creates a contact and a custom template
+    const aContactRes = await authedFetch(`${baseUrl}/api/contacts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: sharedEmail, name: 'User A HR', company: 'Alpha' }),
+    });
+    assert.equal(aContactRes.status, 201);
+    const aContact = await aContactRes.json();
+
+    const aTplRes = await authedFetch(`${baseUrl}/api/templates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'User A Private Template',
+        category: 'Custom',
+        subject: 'Private',
+        body: 'Secret body',
+      }),
+    });
+    assert.equal(aTplRes.status, 201);
+    const aTpl = await aTplRes.json();
+
+    // User B sees 0 contacts, cannot delete User A's contact, and can save the same email independently
+    const bContactsRes = await secondFetch(`${baseUrl}/api/contacts`);
+    const bContacts = await bContactsRes.json();
+    assert.equal(bContacts.length, 0);
+
+    const bDeleteAContact = await secondFetch(`${baseUrl}/api/contacts/${aContact._id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(bDeleteAContact.status, 404);
+
+    const bSameEmailRes = await secondFetch(`${baseUrl}/api/contacts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: sharedEmail, name: 'User B HR', company: 'Beta' }),
+    });
+    assert.equal(bSameEmailRes.status, 201);
+
+    // User B sees shared predefined templates, NOT User A's custom template, and cannot edit predefined ones
+    const bTplsRes = await secondFetch(`${baseUrl}/api/templates`);
+    const bTpls = await bTplsRes.json();
+    assert.ok(bTpls.some((t) => t.isPredefined));
+    assert.ok(!bTpls.some((t) => t._id === aTpl._id));
+
+    const predefined = bTpls.find((t) => t.isPredefined);
+    const editPredefinedRes = await secondFetch(`${baseUrl}/api/templates/${predefined._id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Hacked' }),
+    });
+    assert.equal(editPredefinedRes.status, 403);
+
+    // User B does NOT inherit owner's .env Gmail credentials
+    const bSettingsRes = await secondFetch(`${baseUrl}/api/settings`);
+    const bSettings = await bSettingsRes.json();
+    assert.equal(bSettings.gmail.user, '');
+    assert.equal(bSettings.gmail.clientId, '');
+    assert.equal(bSettings.gmail.hasClientSecret, false);
+    assert.equal(bSettings.gmail.hasRefreshToken, false);
+    assert.equal(bSettings.gmail.isConfigured, false);
   });
 });
 

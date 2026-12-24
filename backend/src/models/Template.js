@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const templateSchema = new mongoose.Schema(
   {
+    ownerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
     name: { type: String, required: true, trim: true, maxlength: 100 },
     category: {
       type: String,

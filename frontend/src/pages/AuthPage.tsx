@@ -160,7 +160,49 @@ export const AuthPage: React.FC<AuthPageProps> = ({ authStatus, onAuthenticated 
           </button>
         </form>
 
-        <div className="mt-5 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
+        <p className="mt-4 text-center text-xs text-slate-600">
+          {mode === 'login' ? (
+            <>
+              Don&apos;t have an account?{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                }}
+                className="font-bold text-indigo-600 hover:text-indigo-700 hover:underline"
+              >
+                Sign up
+              </button>
+            </>
+          ) : (
+            <>
+              Already have an account?{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError('');
+                }}
+                className="font-bold text-indigo-600 hover:text-indigo-700 hover:underline"
+              >
+                Sign in
+              </button>
+            </>
+          )}
+        </p>
+
+        {mode === 'register' && !canSignup && (
+          <p className="mt-2 text-center text-[11px] text-amber-700">
+            Registration is locked to one owner account unless{' '}
+            <code className="rounded bg-amber-50 px-1 font-mono text-[10px]">
+              ALLOW_OPEN_SIGNUP=true
+            </code>{' '}
+            is enabled on the server.
+          </p>
+        )}
+
+        <div className="mt-4 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
           <span>Sign in with the same account on your phone and laptop</span>
         </div>

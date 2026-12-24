@@ -48,7 +48,7 @@ const sendCampaignSchema = z.object({
 
 router.get('/', async (req, res, next) => {
   try {
-    const campaigns = await Campaign.find().sort({ createdAt: -1 }).limit(50);
+    const campaigns = await Campaign.find({ ownerId: req.user._id }).sort({ createdAt: -1 }).limit(50);
     res.json(campaigns);
   } catch (err) {
     next(err);
@@ -60,7 +60,7 @@ router.get('/:id', async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: 'Invalid campaign ID' });
     }
-    const campaign = await Campaign.findById(req.params.id);
+    const campaign = await Campaign.findOne({ _id: req.params.id, ownerId: req.user._id });
     if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
     res.json(campaign);
   } catch (err) {
@@ -77,12 +77,13 @@ router.post('/send', sendLimiter, async (req, res, next) => {
       return res.status(400).json({ error: 'No valid recipient email addresses provided.' });
     }
 
-    // Automatically save any newly added recipient emails to Contacts
+    // Automatically save any newly added recipient emails to this user's Contacts
     const contactOps = recipients.map((r) => ({
       updateOne: {
-        filter: { email: r.email },
+        filter: { ownerId: req.user._id, email: r.email },
         update: {
           $setOnInsert: {
+            ownerId: req.user._id,
             email: r.email,
             name: r.name || '',
             company: r.company || '',
@@ -100,14 +101,15 @@ router.post('/send', sendLimiter, async (req, res, next) => {
       });
     }
 
-    const settings = await getOrCreateSettings();
-    const gmailConfig = resolveGmailConfig(settings);
+    const allowEnvFallback = req.user.role === 'owner';
+    const settings = await getOrCreateSettings(req.user._id);
+    const gmailConfig = resolveGmailConfig(settings, { allowEnvFallback });
     const mode = parsed.mode || (settings.sending?.dryRunMode ? 'dry-run' : 'live');
 
     if (mode === 'live' && !gmailConfig.isConfigured) {
       return res.status(400).json({
         error:
-          'Gmail API OAuth2 credentials are not configured yet. Open Settings or set MAILER_USER, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REFRESH_TOKEN (or enable Dry-Run mode).',
+          'Gmail API OAuth2 credentials are not configured yet. Open Settings and click "Connect with Google" (or enable Dry-Run mode).',
       });
     }
 
@@ -117,7 +119,7 @@ router.post('/send', sendLimiter, async (req, res, next) => {
       if (!mongoose.isValidObjectId(parsed.resumeId)) {
         return res.status(400).json({ error: 'Invalid resume ID' });
       }
-      const resume = await Resume.findById(parsed.resumeId);
+      const resume = await Resume.findOne({ _id: parsed.resumeId, ownerId: req.user._id });
       if (resume) {
         validResumeId = resume._id;
         resumeName = resume.originalName;
@@ -130,7 +132,14 @@ router.post('/send', sendLimiter, async (req, res, next) => {
       if (!mongoose.isValidObjectId(parsed.templateId)) {
         return res.status(400).json({ error: 'Invalid template ID' });
       }
-      const template = await Template.findById(parsed.templateId);
+      const template = await Template.findOne({
+        _id: parsed.templateId,
+        $or: [
+          { isPredefined: true, ownerId: null },
+          { isPredefined: true, ownerId: { $exists: false } },
+          { ownerId: req.user._id },
+        ],
+      });
       if (template) {
         validTemplateId = template._id;
         templateName = template.name;
@@ -138,6 +147,7 @@ router.post('/send', sendLimiter, async (req, res, next) => {
     }
 
     const campaign = await Campaign.create({
+      ownerId: req.user._id,
       templateId: validTemplateId,
       templateName,
       subject: stripHeaderControlChars(parsed.subject),
@@ -176,7 +186,7 @@ router.post('/:id/retry-failed', sendLimiter, async (req, res, next) => {
       return res.status(409).json({ error: 'This campaign is already sending.' });
     }
 
-    const campaign = await Campaign.findById(req.params.id);
+    const campaign = await Campaign.findOne({ _id: req.params.id, ownerId: req.user._id });
     if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
 
     if (campaign.status === 'queued' || campaign.status === 'sending') {
@@ -196,8 +206,8 @@ router.post('/:id/retry-failed', sendLimiter, async (req, res, next) => {
       return res.status(400).json({ error: 'No failed recipients to retry.' });
     }
 
-    const settings = await getOrCreateSettings();
-    const gmailConfig = resolveGmailConfig(settings);
+    const settings = await getOrCreateSettings(req.user._id);
+    const gmailConfig = resolveGmailConfig(settings, { allowEnvFallback: req.user.role === 'owner' });
     if (campaign.mode === 'live' && !gmailConfig.isConfigured) {
       return res.status(400).json({
         error: 'Gmail API credentials are not configured yet. Update Settings before retrying.',
@@ -226,7 +236,7 @@ router.delete('/:id', async (req, res, next) => {
     if (isCampaignActive(req.params.id)) {
       return res.status(409).json({ error: 'Wait for this campaign to finish before deleting.' });
     }
-    const campaign = await Campaign.findByIdAndDelete(req.params.id);
+    const campaign = await Campaign.findOneAndDelete({ _id: req.params.id, ownerId: req.user._id });
     if (!campaign) return res.status(404).json({ error: 'Campaign not found' });
     res.json({ deleted: true, id: req.params.id });
   } catch (err) {

@@ -2,10 +2,15 @@ import mongoose from 'mongoose';
 
 const contactSchema = new mongoose.Schema(
   {
+    ownerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+      index: true,
+    },
     email: {
       type: String,
       required: true,
-      unique: true,
       lowercase: true,
       trim: true,
       maxlength: 254,
@@ -21,6 +26,7 @@ const contactSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-contactSchema.index({ group: 1 });
+contactSchema.index({ ownerId: 1, email: 1 }, { unique: true });
+contactSchema.index({ ownerId: 1, group: 1 });
 
 export const Contact = mongoose.model('Contact', contactSchema);

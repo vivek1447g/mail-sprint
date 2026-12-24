@@ -127,13 +127,14 @@ const updateSettingsSchema = z.object({
     .optional(),
 });
 
-function sanitizeSettingsResponse(settings) {
-  const resolved = resolveGmailConfig(settings);
+function sanitizeSettingsResponse(settings, { allowEnvFallback = false } = {}) {
+  const resolved = resolveGmailConfig(settings, { allowEnvFallback });
   return {
     profile: settings.profile,
     gmail: {
-      user: settings.gmail?.user || process.env.MAILER_USER || '',
-      clientId: settings.gmail?.clientId || process.env.GOOGLE_CLIENT_ID || '',
+      user: settings.gmail?.user || (allowEnvFallback ? process.env.MAILER_USER || '' : ''),
+      clientId:
+        settings.gmail?.clientId || (allowEnvFallback ? process.env.GOOGLE_CLIENT_ID || '' : ''),
       redirectUri: resolved.redirectUri,
       fromName: settings.gmail?.fromName || '',
       fromEmail: settings.gmail?.fromEmail || '',
@@ -151,8 +152,9 @@ function sanitizeSettingsResponse(settings) {
 
 router.get('/', async (req, res, next) => {
   try {
-    const settings = await getOrCreateSettings();
-    res.json(sanitizeSettingsResponse(settings));
+    const allowEnvFallback = req.user.role === 'owner';
+    const settings = await getOrCreateSettings(req.user._id);
+    res.json(sanitizeSettingsResponse(settings, { allowEnvFallback }));
   } catch (err) {
     next(err);
   }
@@ -161,7 +163,8 @@ router.get('/', async (req, res, next) => {
 router.put('/', async (req, res, next) => {
   try {
     const parsed = updateSettingsSchema.parse(req.body);
-    const settings = await getOrCreateSettings();
+    const allowEnvFallback = req.user.role === 'owner';
+    const settings = await getOrCreateSettings(req.user._id);
 
     if (parsed.profile) {
       const cleanProfile = { ...parsed.profile };
@@ -210,7 +213,7 @@ router.put('/', async (req, res, next) => {
     }
 
     await settings.save();
-    res.json(sanitizeSettingsResponse(settings));
+    res.json(sanitizeSettingsResponse(settings, { allowEnvFallback }));
   } catch (err) {
     next(err);
   }
@@ -219,13 +222,13 @@ router.put('/', async (req, res, next) => {
 router.get('/gmail/auth-url', async (req, res, next) => {
   try {
     cleanupOAuthStates();
-    const settings = await getOrCreateSettings();
-    const gmailConfig = resolveGmailConfig(settings);
+    const allowEnvFallback = req.user.role === 'owner';
+    const settings = await getOrCreateSettings(req.user._id);
+    const gmailConfig = resolveGmailConfig(settings, { allowEnvFallback });
 
     if (!gmailConfig.clientId || !gmailConfig.clientSecret) {
       return res.status(400).json({
-        error:
-          'Google Client ID and Client Secret are required first. Enter them in Settings or backend/.env.',
+        error: 'Google Client ID and Client Secret are required first. Enter them in Settings.',
       });
     }
 
@@ -233,6 +236,8 @@ router.get('/gmail/auth-url', async (req, res, next) => {
     const state = crypto.randomBytes(24).toString('hex');
     oauthStates.set(state, {
       redirectUri,
+      userId: String(req.user._id),
+      allowEnvFallback,
       expiresAt: Date.now() + OAUTH_STATE_TTL_MS,
     });
 
@@ -284,8 +289,10 @@ router.get('/gmail/callback', async (req, res) => {
     }
     oauthStates.delete(state);
 
-    const settings = await getOrCreateSettings();
-    const gmailConfig = resolveGmailConfig(settings);
+    const settings = await getOrCreateSettings(storedState.userId);
+    const gmailConfig = resolveGmailConfig(settings, {
+      allowEnvFallback: Boolean(storedState.allowEnvFallback),
+    });
     if (!gmailConfig.clientId || !gmailConfig.clientSecret) {
       return res.status(400).send(
         renderOAuthResultHtml({
@@ -370,8 +377,10 @@ router.post('/test-email', testEmailLimiter, async (req, res) => {
     const { toEmail } = testSchema.parse(req.body);
     testTarget = toEmail;
 
-    const settings = await getOrCreateSettings();
-    const gmailConfig = resolveGmailConfig(settings);
+    const settings = await getOrCreateSettings(req.user._id);
+    const gmailConfig = resolveGmailConfig(settings, {
+      allowEnvFallback: req.user.role === 'owner',
+    });
 
     if (!gmailConfig.isConfigured) {
       console.warn(

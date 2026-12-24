@@ -108,7 +108,7 @@ function removeFileQuietly(filePath) {
 
 router.get('/', async (req, res, next) => {
   try {
-    const resumes = await Resume.find().sort({ isDefault: -1, createdAt: -1 });
+    const resumes = await Resume.find({ ownerId: req.user._id }).sort({ isDefault: -1, createdAt: -1 });
     res.json(resumes);
   } catch (err) {
     next(err);
@@ -131,13 +131,14 @@ router.post('/', uploadLimiter, upload.single('file'), async (req, res, next) =>
     }
 
     const safeOriginalName = sanitizeFilename(req.file.originalname);
-    const existingCount = await Resume.countDocuments();
+    const existingCount = await Resume.countDocuments({ ownerId: req.user._id });
     const isDefault = req.body.isDefault === 'true' || existingCount === 0;
     if (isDefault) {
-      await Resume.updateMany({}, { $set: { isDefault: false } });
+      await Resume.updateMany({ ownerId: req.user._id }, { $set: { isDefault: false } });
     }
 
     const resume = await Resume.create({
+      ownerId: req.user._id,
       originalName: safeOriginalName,
       storedName: path.basename(req.file.filename),
       mimeType: req.file.mimetype || 'application/octet-stream',
@@ -160,10 +161,10 @@ router.put('/:id/default', async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: 'Invalid resume ID' });
     }
-    const resume = await Resume.findById(req.params.id);
+    const resume = await Resume.findOne({ _id: req.params.id, ownerId: req.user._id });
     if (!resume) return res.status(404).json({ error: 'Resume not found' });
 
-    await Resume.updateMany({}, { $set: { isDefault: false } });
+    await Resume.updateMany({ ownerId: req.user._id }, { $set: { isDefault: false } });
     resume.isDefault = true;
     await resume.save();
     res.json(resume);
@@ -177,7 +178,7 @@ router.get('/:id/download', async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: 'Invalid resume ID' });
     }
-    const resume = await Resume.findById(req.params.id);
+    const resume = await Resume.findOne({ _id: req.params.id, ownerId: req.user._id });
     if (!resume) return res.status(404).json({ error: 'Resume not found' });
 
     const safeStored = path.basename(resume.storedName);
@@ -198,7 +199,7 @@ router.delete('/:id', async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: 'Invalid resume ID' });
     }
-    const resume = await Resume.findByIdAndDelete(req.params.id);
+    const resume = await Resume.findOneAndDelete({ _id: req.params.id, ownerId: req.user._id });
     if (!resume) return res.status(404).json({ error: 'Resume not found' });
 
     const safeStored = path.basename(resume.storedName);
@@ -208,7 +209,7 @@ router.delete('/:id', async (req, res, next) => {
     }
 
     if (resume.isDefault) {
-      const nextDefault = await Resume.findOne().sort({ createdAt: -1 });
+      const nextDefault = await Resume.findOne({ ownerId: req.user._id }).sort({ createdAt: -1 });
       if (nextDefault) {
         nextDefault.isDefault = true;
         await nextDefault.save();

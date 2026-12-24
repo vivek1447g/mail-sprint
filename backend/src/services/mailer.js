@@ -8,6 +8,7 @@ import { Campaign } from '../models/Campaign.js';
 import { Contact } from '../models/Contact.js';
 import { Resume } from '../models/Resume.js';
 import { Template } from '../models/Template.js';
+import { User } from '../models/User.js';
 import { decryptSecret } from './crypto.js';
 import { isValidEmail, stripHeaderControlChars } from './emailParser.js';
 
@@ -17,34 +18,46 @@ export const UPLOADS_DIR = path.resolve(__dirname, '../../uploads');
 
 const DEFAULT_REDIRECT_URI = 'https://developers.google.com/oauthplayground';
 
-export async function getOrCreateSettings() {
-  let settings = await Settings.findOne({ singletonKey: 'default' });
+export async function getOrCreateSettings(ownerId) {
+  if (!ownerId) {
+    let settings = await Settings.findOne({ singletonKey: 'default' });
+    if (!settings) {
+      settings = await Settings.create({ singletonKey: 'default' });
+    }
+    return settings;
+  }
+
+  const key = String(ownerId);
+  let settings = await Settings.findOne({ singletonKey: key });
   if (!settings) {
-    settings = await Settings.create({ singletonKey: 'default' });
+    settings = await Settings.create({ singletonKey: key, ownerId });
   }
   return settings;
 }
 
-export function resolveGmailConfig(settings) {
+export function resolveGmailConfig(settings, { allowEnvFallback = false } = {}) {
   const dbGmail = settings?.gmail || {};
   const decryptedClientSecret = decryptSecret(dbGmail.encryptedClientSecret || '');
   const decryptedRefreshToken = decryptSecret(dbGmail.encryptedRefreshToken || '');
 
-  const user = String(dbGmail.user || process.env.MAILER_USER || '').trim();
-  const clientId = String(dbGmail.clientId || process.env.GOOGLE_CLIENT_ID || '').trim();
-  const clientSecret = String(
-    decryptedClientSecret || process.env.GOOGLE_CLIENT_SECRET || ''
-  ).trim();
-  const refreshToken = String(
-    decryptedRefreshToken || process.env.GOOGLE_REFRESH_TOKEN || ''
-  ).trim();
+  const envUser = allowEnvFallback ? process.env.MAILER_USER || '' : '';
+  const envClientId = allowEnvFallback ? process.env.GOOGLE_CLIENT_ID || '' : '';
+  const envClientSecret = allowEnvFallback ? process.env.GOOGLE_CLIENT_SECRET || '' : '';
+  const envRefreshToken = allowEnvFallback ? process.env.GOOGLE_REFRESH_TOKEN || '' : '';
+  const envRedirectUri = allowEnvFallback ? process.env.GOOGLE_REDIRECT_URI || '' : '';
+  const envFromName = allowEnvFallback ? process.env.MAILER_FROM_NAME || '' : '';
+
+  const user = String(dbGmail.user || envUser).trim();
+  const clientId = String(dbGmail.clientId || envClientId).trim();
+  const clientSecret = String(decryptedClientSecret || envClientSecret).trim();
+  const refreshToken = String(decryptedRefreshToken || envRefreshToken).trim();
   const redirectUri = String(
-    dbGmail.redirectUri || process.env.GOOGLE_REDIRECT_URI || DEFAULT_REDIRECT_URI
+    dbGmail.redirectUri || envRedirectUri || DEFAULT_REDIRECT_URI
   ).trim();
   const fromName = stripHeaderControlChars(
     dbGmail.fromName ||
       settings?.profile?.fullName ||
-      process.env.MAILER_FROM_NAME ||
+      envFromName ||
       'MailSprint'
   );
   const rawFromEmail = String(
@@ -351,8 +364,10 @@ export async function processCampaignInBackground(campaignId) {
     const campaign = await Campaign.findById(campaignId);
     if (!campaign) return;
 
-    const settings = await getOrCreateSettings();
-    const gmailConfig = resolveGmailConfig(settings);
+    const owner = campaign.ownerId ? await User.findById(campaign.ownerId).select('role') : null;
+    const allowEnvFallback = owner?.role === 'owner';
+    const settings = await getOrCreateSettings(campaign.ownerId);
+    const gmailConfig = resolveGmailConfig(settings, { allowEnvFallback });
     const isDryRun = campaign.mode === 'dry-run';
 
     if (!isDryRun && !gmailConfig.isConfigured) {
@@ -373,10 +388,10 @@ export async function processCampaignInBackground(campaignId) {
       return;
     }
 
-    // Prepare attachment if selected (verify path stays strictly inside UPLOADS_DIR)
+    // Prepare attachment if selected (verify ownership & path stays strictly inside UPLOADS_DIR)
     const attachments = [];
     if (campaign.resumeId) {
-      const resume = await Resume.findById(campaign.resumeId);
+      const resume = await Resume.findOne({ _id: campaign.resumeId, ownerId: campaign.ownerId });
       if (resume) {
         const safeStored = path.basename(resume.storedName);
         const filePath = path.resolve(UPLOADS_DIR, safeStored);
@@ -465,9 +480,9 @@ export async function processCampaignInBackground(campaignId) {
           );
         }
 
-        // Update matching saved contact's send metadata if it exists
+        // Update matching saved contact's send metadata if it exists for this owner
         await Contact.findOneAndUpdate(
-          { email: recipient.email },
+          { ownerId: campaign.ownerId, email: recipient.email },
           { $set: { lastSentAt: new Date() }, $inc: { sendCount: 1 } }
         );
       } catch (err) {
@@ -506,7 +521,10 @@ export async function processCampaignInBackground(campaignId) {
     await campaign.save();
 
     if (campaign.templateId && campaign.sentCount > 0) {
-      await Template.findByIdAndUpdate(campaign.templateId, { $inc: { usageCount: 1 } });
+      await Template.findOneAndUpdate(
+        { _id: campaign.templateId, ownerId: campaign.ownerId },
+        { $inc: { usageCount: 1 } }
+      );
     }
   } catch (err) {
     console.error('Campaign runner error:', err?.message || err);

@@ -36,7 +36,7 @@ const bulkArraySchema = z.object({
 
 router.get('/', async (req, res, next) => {
   try {
-    const filter = {};
+    const filter = { ownerId: req.user._id };
     if (typeof req.query.group === 'string' && req.query.group && req.query.group !== 'All') {
       filter.group = req.query.group.trim().slice(0, 60);
     }
@@ -61,6 +61,7 @@ router.post('/', async (req, res, next) => {
   try {
     const parsed = contactSchema.parse(req.body);
     const contact = await Contact.create({
+      ownerId: req.user._id,
       email: parsed.email.toLowerCase(),
       name: stripHeaderControlChars(parsed.name),
       company: stripHeaderControlChars(parsed.company),
@@ -88,13 +89,14 @@ router.post('/bulk-parse', async (req, res, next) => {
     const saved = [];
 
     for (const item of extracted) {
-      const existing = await Contact.findOne({ email: item.email });
+      const existing = await Contact.findOne({ ownerId: req.user._id, email: item.email });
       if (existing) {
         skipped++;
         saved.push(existing);
         continue;
       }
       const doc = await Contact.create({
+        ownerId: req.user._id,
         email: item.email,
         name: stripHeaderControlChars(item.name || ''),
         company: stripHeaderControlChars(parsed.company || ''),
@@ -121,7 +123,7 @@ router.post('/bulk-import', async (req, res, next) => {
       const email = c.email.toLowerCase().trim();
       if (!isValidEmail(email)) continue;
 
-      const existing = await Contact.findOne({ email });
+      const existing = await Contact.findOne({ ownerId: req.user._id, email });
       if (existing) {
         if (c.name) existing.name = stripHeaderControlChars(c.name);
         if (c.company) existing.company = stripHeaderControlChars(c.company);
@@ -132,6 +134,7 @@ router.post('/bulk-import', async (req, res, next) => {
         updated++;
       } else {
         await Contact.create({
+          ownerId: req.user._id,
           email,
           name: stripHeaderControlChars(c.name || ''),
           company: stripHeaderControlChars(c.company || ''),
@@ -161,8 +164,8 @@ router.put('/:id', async (req, res, next) => {
     if (typeof parsed.role === 'string') parsed.role = stripHeaderControlChars(parsed.role);
     if (typeof parsed.group === 'string') parsed.group = stripHeaderControlChars(parsed.group) || 'General';
 
-    const contact = await Contact.findByIdAndUpdate(
-      req.params.id,
+    const contact = await Contact.findOneAndUpdate(
+      { _id: req.params.id, ownerId: req.user._id },
       { $set: parsed },
       { returnDocument: 'after', runValidators: true }
     );
@@ -178,7 +181,7 @@ router.delete('/:id', async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: 'Invalid contact ID' });
     }
-    const contact = await Contact.findByIdAndDelete(req.params.id);
+    const contact = await Contact.findOneAndDelete({ _id: req.params.id, ownerId: req.user._id });
     if (!contact) return res.status(404).json({ error: 'Contact not found' });
     res.json({ deleted: true, id: req.params.id });
   } catch (err) {
@@ -192,7 +195,7 @@ router.post('/bulk-delete', async (req, res, next) => {
       ids: z.array(z.string().refine((id) => mongoose.isValidObjectId(id), 'Invalid ID')).min(1).max(500),
     });
     const { ids } = schema.parse(req.body);
-    const result = await Contact.deleteMany({ _id: { $in: ids } });
+    const result = await Contact.deleteMany({ ownerId: req.user._id, _id: { $in: ids } });
     res.json({ deletedCount: result.deletedCount });
   } catch (err) {
     next(err);

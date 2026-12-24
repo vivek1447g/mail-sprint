@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 const settingsSchema = new mongoose.Schema(
   {
+    ownerId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
     singletonKey: { type: String, unique: true, default: 'default' },
     profile: {
       fullName: { type: String, default: '', trim: true },
