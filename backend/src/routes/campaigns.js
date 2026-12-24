@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { Campaign } from '../models/Campaign.js';
 import { Contact } from '../models/Contact.js';
 import { Resume } from '../models/Resume.js';
+import { isResumeFileAvailable } from './resumes.js';
 import { Template } from '../models/Template.js';
 import {
   isValidEmail,
@@ -119,8 +120,15 @@ router.post('/send', sendLimiter, async (req, res, next) => {
       if (!mongoose.isValidObjectId(parsed.resumeId)) {
         return res.status(400).json({ error: 'Invalid resume ID' });
       }
-      const resume = await Resume.findOne({ _id: parsed.resumeId, ownerId: req.user._id });
+      const resume = await Resume.findOne({ _id: parsed.resumeId, ownerId: req.user._id }).select(
+        '+fileData'
+      );
       if (resume) {
+        if (!isResumeFileAvailable(resume)) {
+          return res.status(400).json({
+            error: `Resume file "${resume.originalName}" is missing. Please re-upload it in Settings (or choose "Don't attach a resume").`,
+          });
+        }
         validResumeId = resume._id;
         resumeName = resume.originalName;
       }

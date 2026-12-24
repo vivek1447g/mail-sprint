@@ -242,4 +242,47 @@ export const api = {
     a.remove();
     window.URL.revokeObjectURL(url);
   },
+
+  // AI Assistant (Gemini)
+  aiStatus: () => request<{ configured: boolean; provider: string; model: string }>('/api/ai/status'),
+  aiGenerateEmail: (payload: {
+    mode?: 'jd' | 'template';
+    jobDescription?: string;
+    prompt?: string;
+    role?: string;
+    company?: string;
+    category?: string;
+  }) =>
+    request<{
+      name: string;
+      subject: string;
+      body: string;
+      defaultRole: string;
+      suggestedCompany: string;
+    }>('/api/ai/generate-email', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  aiRewrite: (payload: {
+    subject: string;
+    body: string;
+    action: 'shorter' | 'formal' | 'friendly' | 'grammar' | 'subjects';
+  }) =>
+    request<{ subject?: string; body?: string; subjects?: string[] }>('/api/ai/rewrite', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  aiParseContacts: (rawText: string) =>
+    request<{
+      contacts: Array<{ email: string; name: string; company: string; role: string }>;
+      count: number;
+    }>('/api/ai/parse-contacts', {
+      method: 'POST',
+      body: JSON.stringify({ rawText }),
+    }),
+  aiFollowUp: (payload: { subject?: string; role?: string; company?: string }) =>
+    request<{ subject: string; body: string }>('/api/ai/follow-up', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

@@ -12,6 +12,7 @@ import contactsRouter from "./routes/contacts.js";
 import campaignsRouter from "./routes/campaigns.js";
 import settingsRouter from "./routes/settings.js";
 import resumesRouter from "./routes/resumes.js";
+import aiRouter from "./routes/ai.js";
 import { requireAuth, settingsAuthGate } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 import { isAllowedOrigin, securityHeaders } from "./middleware/security.js";
@@ -67,6 +68,7 @@ export function createApp() {
   app.use("/api/campaigns", requireAuth, campaignsRouter);
   app.use("/api/settings", settingsAuthGate, settingsRouter);
   app.use("/api/resumes", requireAuth, resumesRouter);
+  app.use("/api/ai", requireAuth, aiRouter);
 
   // Serve production frontend build if present
   const distDir = path.resolve(__dirname, "../../frontend/dist");

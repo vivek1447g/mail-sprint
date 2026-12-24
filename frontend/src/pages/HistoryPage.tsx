@@ -8,7 +8,10 @@ import {
   Paperclip,
   Send,
   FlaskConical,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
+import { api } from '../api';
 import type { Campaign, RecipientInput } from '../types';
 import { formatRelativeTime } from '../utils/emails';
 import { StatusBadge } from '../components/StatusBadge';
@@ -19,6 +22,11 @@ interface HistoryPageProps {
   onRetryFailed: (campaignId: string) => Promise<void>;
   onDelete: (campaignId: string) => Promise<void>;
   onReuseRecipients: (recipients: RecipientInput[], templateId: string | null) => void;
+  onAiFollowUp: (
+    recipients: RecipientInput[],
+    draft: { subject: string; body: string }
+  ) => void;
+  notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export const HistoryPage: React.FC<HistoryPageProps> = ({
@@ -26,8 +34,37 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
   onRetryFailed,
   onDelete,
   onReuseRecipients,
+  onAiFollowUp,
+  notify,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [followUpLoadingId, setFollowUpLoadingId] = useState<string | null>(null);
+
+  const handleFollowUp = async (c: Campaign) => {
+    setFollowUpLoadingId(c._id);
+    try {
+      const first = c.recipients[0];
+      const draft = await api.aiFollowUp({
+        subject: c.subject,
+        role: c.roleOverride || first?.role || '',
+        company: first?.company || '',
+      });
+      onAiFollowUp(
+        c.recipients.map((r) => ({
+          email: r.email,
+          name: r.name,
+          company: r.company,
+          role: r.role,
+          customNote: r.customNote,
+        })),
+        draft
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'AI follow-up failed.', 'error');
+    } finally {
+      setFollowUpLoadingId(null);
+    }
+  };
 
   const totals = campaigns.reduce(
     (acc, c) => {
@@ -156,6 +193,19 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                           Retry Failed
                         </button>
                       )}
+                      <button
+                        type="button"
+                        disabled={followUpLoadingId === c._id}
+                        onClick={() => handleFollowUp(c)}
+                        className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3 text-xs font-bold text-violet-700 disabled:opacity-60"
+                      >
+                        {followUpLoadingId === c._id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        AI Follow-Up
+                      </button>
                       <button
                         type="button"
                         onClick={() =>

@@ -15,7 +15,10 @@ import {
   Sparkles,
   FileText,
   UserPen,
+  Loader2,
+  Wand2,
 } from 'lucide-react';
+import { api } from '../api';
 import type {
   AppSettings,
   Campaign,
@@ -54,6 +57,8 @@ interface QuickSendPageProps {
   onAutoSaveContacts: (list: RecipientInput[]) => Promise<void>;
   onRetryFailed: (campaignId: string) => Promise<void>;
   onNavigate: (tab: TabKey) => void;
+  aiDraft?: { subject: string; body: string; key: number } | null;
+  onClearAiDraft?: () => void;
   notify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -72,6 +77,8 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
   onAutoSaveContacts,
   onRetryFailed,
   onNavigate,
+  aiDraft,
+  onClearAiDraft,
   notify,
 }) => {
   const activeTemplate = useMemo(
@@ -105,6 +112,84 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
   const [editingRecipientIdx, setEditingRecipientIdx] = useState<number | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiJdText, setAiJdText] = useState('');
+  const [aiPromptText, setAiPromptText] = useState('');
+  const [aiCompany, setAiCompany] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [subjectIdeas, setSubjectIdeas] = useState<string[]>([]);
+
+  React.useEffect(() => {
+    if (!aiDraft) return;
+    setCustomSubject(aiDraft.subject);
+    setCustomBody(aiDraft.body);
+    setUseCustomText(true);
+    setShowPreview(true);
+    setSubjectIdeas([]);
+    onClearAiDraft?.();
+  }, [aiDraft, onClearAiDraft]);
+
+  const handleAiGenerate = async () => {
+    if (!aiJdText.trim() && !aiPromptText.trim() && !roleOverride.trim()) {
+      notify('Paste a job description or enter a short prompt.', 'error');
+      return;
+    }
+    setAiBusy(true);
+    try {
+      const draft = await api.aiGenerateEmail({
+        mode: 'jd',
+        jobDescription: aiJdText.trim(),
+        prompt: aiPromptText.trim(),
+        role: roleOverride.trim() || effectiveRole,
+        company: aiCompany.trim(),
+      });
+      setCustomSubject(draft.subject);
+      setCustomBody(draft.body);
+      if (draft.defaultRole && !roleOverride.trim()) {
+        setRoleOverride(draft.defaultRole);
+      }
+      setUseCustomText(true);
+      setShowPreview(true);
+      setSubjectIdeas([]);
+      setAiModalOpen(false);
+      notify('AI tailored email ready! Review before sending.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'AI generation failed.', 'error');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleAiRewrite = async (
+    action: 'shorter' | 'formal' | 'friendly' | 'grammar' | 'subjects'
+  ) => {
+    const subj = effectiveSubject;
+    const bodyText = effectiveBody;
+    if (!bodyText.trim()) {
+      notify('Write or select an email body first.', 'error');
+      return;
+    }
+    setAiBusy(true);
+    try {
+      const result = await api.aiRewrite({ subject: subj, body: bodyText, action });
+      if (action === 'subjects') {
+        setSubjectIdeas(result.subjects || []);
+        setUseCustomText(true);
+        setShowPreview(true);
+        notify('Pick a subject line below!', 'success');
+      } else {
+        setCustomSubject(result.subject || subj);
+        setCustomBody(result.body || bodyText);
+        setUseCustomText(true);
+        setShowPreview(true);
+        notify('Email polished with AI!', 'success');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'AI rewrite failed.', 'error');
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   const effectiveSubject = useCustomText
     ? customSubject
@@ -617,20 +702,30 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
             )}
             3. Preview & Tweak Email
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!useCustomText) {
-                setCustomSubject(effectiveSubject);
-                setCustomBody(effectiveBody);
-              }
-              setUseCustomText((prev) => !prev);
-              setShowPreview(true);
-            }}
-            className="text-xs font-semibold text-indigo-600"
-          >
-            {useCustomText ? 'Reset to template' : 'Edit text'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAiModalOpen(true)}
+              className="inline-flex h-7 items-center gap-1 rounded-full bg-indigo-50 px-2.5 text-[11px] font-bold text-indigo-700 active:scale-95"
+            >
+              <Sparkles className="h-3 w-3" />
+              AI Tailor
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!useCustomText) {
+                  setCustomSubject(effectiveSubject);
+                  setCustomBody(effectiveBody);
+                }
+                setUseCustomText((prev) => !prev);
+                setShowPreview(true);
+              }}
+              className="text-xs font-semibold text-indigo-600"
+            >
+              {useCustomText ? 'Reset to template' : 'Edit text'}
+            </button>
+          </div>
         </div>
 
         <p className="mt-2 truncate rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
@@ -642,6 +737,52 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
           <div className="mt-3 space-y-3">
             {useCustomText ? (
               <>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      ['shorter', 'Shorter'],
+                      ['formal', 'Formal'],
+                      ['friendly', 'Friendly'],
+                      ['grammar', 'Fix Grammar'],
+                      ['subjects', 'Subject Ideas'],
+                    ] as const
+                  ).map(([action, label]) => (
+                    <button
+                      key={action}
+                      type="button"
+                      disabled={aiBusy}
+                      onClick={() => handleAiRewrite(action)}
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50/70 px-2.5 text-[11px] font-semibold text-indigo-700 active:scale-95 disabled:opacity-50"
+                    >
+                      {aiBusy ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3 w-3" />
+                      )}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {subjectIdeas.length > 0 && (
+                  <div className="space-y-1 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-2.5">
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-indigo-700">
+                      Tap a subject line to use it
+                    </p>
+                    {subjectIdeas.map((idea) => (
+                      <button
+                        key={idea}
+                        type="button"
+                        onClick={() => {
+                          setCustomSubject(idea);
+                          setSubjectIdeas([]);
+                        }}
+                        className="block w-full rounded-xl bg-white px-2.5 py-1.5 text-left text-xs font-medium text-slate-800 hover:bg-indigo-100/60"
+                      >
+                        {idea}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <input
                   type="text"
                   value={customSubject}
@@ -931,6 +1072,64 @@ export const QuickSendPage: React.FC<QuickSendPageProps> = ({
             <strong>Throttle delay:</strong> {(settings.sending.delayMs / 1000).toFixed(1)}s between
             emails
           </p>
+        </div>
+      </Modal>
+
+      {/* AI JD-to-Email Tailor Modal */}
+      <Modal
+        open={aiModalOpen}
+        onClose={() => setAiModalOpen(false)}
+        title="Tailor Email with AI"
+        subtitle="Paste a job description or quick note — Gemini drafts a personalized email"
+        footer={
+          <button
+            type="button"
+            disabled={aiBusy}
+            onClick={handleAiGenerate}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-indigo-600 text-sm font-bold text-white disabled:opacity-60"
+          >
+            {aiBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {aiBusy ? 'Generating...' : 'Generate Tailored Email'}
+          </button>
+        }
+      >
+        <div className="space-y-3">
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold text-slate-600">
+              Company (optional)
+            </span>
+            <input
+              type="text"
+              value={aiCompany}
+              onChange={(e) => setAiCompany(e.target.value)}
+              placeholder="e.g. Acme Corp"
+              className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold text-slate-600">
+              Paste Job Description (optional)
+            </span>
+            <textarea
+              rows={5}
+              value={aiJdText}
+              onChange={(e) => setAiJdText(e.target.value)}
+              placeholder="Paste the LinkedIn / Naukri / Indeed JD here..."
+              className="w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-xs font-semibold text-slate-600">
+              Extra instructions (optional)
+            </span>
+            <input
+              type="text"
+              value={aiPromptText}
+              onChange={(e) => setAiPromptText(e.target.value)}
+              placeholder="e.g. Highlight Node.js APIs & MongoDB, keep under 100 words"
+              className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </label>
         </div>
       </Modal>
     </div>

@@ -8,7 +8,9 @@ import {
   RotateCcw,
   Sparkles,
   Copy,
+  Loader2,
 } from 'lucide-react';
+import { api } from '../api';
 import type { EmailTemplate, TemplateCategory, UserProfile } from '../types';
 import { TEMPLATE_VARIABLES, renderPreview } from '../utils/template';
 import { Modal } from '../components/Modal';
@@ -58,6 +60,33 @@ export const TemplatesPage: React.FC<TemplatesPageProps> = ({
   const [body, setBody] = useState('');
   const [isDefault, setIsDefault] = useState(false);
   const [previewTpl, setPreviewTpl] = useState<EmailTemplate | null>(null);
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiGenerating, setAiGenerating] = useState(false);
+
+  const handleGenerateTemplate = async () => {
+    if (!aiPrompt.trim() && !defaultRole.trim()) {
+      notify('Enter a short prompt or default role for AI.', 'error');
+      return;
+    }
+    setAiGenerating(true);
+    try {
+      const draft = await api.aiGenerateEmail({
+        mode: 'template',
+        prompt: aiPrompt.trim() || `Write a ${category} job application template`,
+        role: defaultRole.trim(),
+        category,
+      });
+      if (!name.trim()) setName(draft.name);
+      if (draft.defaultRole) setDefaultRole(draft.defaultRole);
+      setSubject(draft.subject);
+      setBody(draft.body);
+      notify('Template drafted with AI!', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'AI generation failed.', 'error');
+    } finally {
+      setAiGenerating(false);
+    }
+  };
 
   const filtered = useMemo(
     () =>
@@ -281,6 +310,35 @@ export const TemplatesPage: React.FC<TemplatesPageProps> = ({
         }
       >
         <div className="space-y-3">
+          <div className="rounded-2xl border border-indigo-100 bg-indigo-50/60 p-3">
+            <span className="mb-1.5 flex items-center gap-1 text-[11px] font-bold text-indigo-800">
+              <Sparkles className="h-3.5 w-3.5" />
+              Generate Template with AI
+            </span>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={aiPrompt}
+                onChange={(e) => setAiPrompt(e.target.value)}
+                placeholder="e.g. Node.js backend internship cold mail"
+                className="h-9 flex-1 rounded-xl border border-indigo-200 bg-white px-3 text-xs focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={aiGenerating}
+                onClick={handleGenerateTemplate}
+                className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl bg-indigo-600 px-3 text-xs font-bold text-white disabled:opacity-60"
+              >
+                {aiGenerating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                Draft
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1 block text-xs font-semibold text-slate-600">Template Name</span>

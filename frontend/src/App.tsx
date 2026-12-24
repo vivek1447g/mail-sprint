@@ -56,6 +56,9 @@ export default function App() {
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [recipients, setRecipients] = useState<RecipientInput[]>([]);
   const [activeCampaign, setActiveCampaign] = useState<Campaign | null>(null);
+  const [aiDraft, setAiDraft] = useState<{ subject: string; body: string; key: number } | null>(
+    null
+  );
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(0);
@@ -450,6 +453,8 @@ export default function App() {
                 onAutoSaveContacts={handleAutoSaveContacts}
                 onRetryFailed={handleRetryFailed}
                 onNavigate={setActiveTab}
+                aiDraft={aiDraft}
+                onClearAiDraft={() => setAiDraft(null)}
                 notify={notify}
               />
             )}
@@ -605,6 +610,13 @@ export default function App() {
                   setActiveTab('send');
                   notify(`Loaded ${list.length} recipients in Quick Send`, 'success');
                 }}
+                onAiFollowUp={(list, draft) => {
+                  setRecipients(list);
+                  setAiDraft({ ...draft, key: Date.now() });
+                  setActiveTab('send');
+                  notify('AI follow-up draft loaded in Quick Send!', 'success');
+                }}
+                notify={notify}
               />
             )}
 

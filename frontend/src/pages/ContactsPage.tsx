@@ -9,7 +9,10 @@ import {
   ClipboardPaste,
   CheckCircle2,
   Pencil,
+  Sparkles,
+  Loader2,
 } from 'lucide-react';
+import { api } from '../api';
 import type { Contact, RecipientInput } from '../types';
 import { parseCsvContacts, formatRelativeTime } from '../utils/emails';
 import { Modal } from '../components/Modal';
@@ -62,6 +65,37 @@ export const ContactsPage: React.FC<ContactsPageProps> = ({
   const [bulkCompany, setBulkCompany] = useState('');
   const [bulkRole, setBulkRole] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [aiParsing, setAiParsing] = useState(false);
+
+  const handleAiSmartParse = async () => {
+    if (!bulkText.trim()) {
+      notify('Paste a LinkedIn post, message, or email list first.', 'error');
+      return;
+    }
+    setAiParsing(true);
+    try {
+      const { contacts: extracted } = await api.aiParseContacts(bulkText);
+      if (!extracted.length) {
+        notify('AI could not find any valid emails in that text.', 'info');
+        return;
+      }
+      await onBulkImport(
+        extracted.map((c) => ({
+          email: c.email,
+          name: c.name,
+          company: c.company || bulkCompany.trim(),
+          role: c.role || bulkRole.trim(),
+          group: bulkGroup.trim() || 'General',
+        }))
+      );
+      setBulkText('');
+      setBulkOpen(false);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'AI smart extract failed.', 'error');
+    } finally {
+      setAiParsing(false);
+    }
+  };
 
   const csvInputRef = useRef<HTMLInputElement>(null);
 
@@ -495,14 +529,29 @@ export const ContactsPage: React.FC<ContactsPageProps> = ({
         title="Bulk Paste Emails"
         subtitle="Paste messy text — we automatically extract unique emails"
         footer={
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleBulkSave}
-            className="flex h-11 w-full items-center justify-center rounded-2xl bg-indigo-600 text-sm font-bold text-white disabled:opacity-60"
-          >
-            {submitting ? 'Saving...' : 'Extract & Save Contacts'}
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={aiParsing || submitting}
+              onClick={handleAiSmartParse}
+              className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-2xl border border-indigo-200 bg-indigo-50 text-xs font-bold text-indigo-700 disabled:opacity-60"
+            >
+              {aiParsing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4" />
+              )}
+              {aiParsing ? 'Parsing...' : 'AI Smart Extract'}
+            </button>
+            <button
+              type="button"
+              disabled={submitting || aiParsing}
+              onClick={handleBulkSave}
+              className="flex h-11 flex-1 items-center justify-center rounded-2xl bg-indigo-600 text-xs font-bold text-white disabled:opacity-60"
+            >
+              {submitting ? 'Saving...' : 'Fast Save'}
+            </button>
+          </div>
         }
       >
         <div className="space-y-3">

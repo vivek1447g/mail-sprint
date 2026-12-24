@@ -87,6 +87,7 @@ export interface ResumeFile {
   size: number;
   label: string;
   isDefault: boolean;
+  fileAvailable?: boolean;
   createdAt: string;
 }
 

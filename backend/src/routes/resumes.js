@@ -11,10 +11,6 @@ import { createRateLimiter } from '../middleware/security.js';
 
 const router = express.Router();
 
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
-}
-
 const uploadLimiter = createRateLimiter({
   windowMs: 60_000,
   max: 20,
@@ -34,57 +30,23 @@ function sanitizeFilename(name) {
   return clean.slice(0, 140) || 'resume.pdf';
 }
 
-function hasValidMagicBytes(filePath, ext) {
-  let fd;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.alloc(8);
-    const bytesRead = fs.readSync(fd, buf, 0, 8, 0);
-    if (bytesRead < 4) return false;
+function hasValidMagicBytes(buf, ext) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
 
-    if (ext === '.pdf') {
-      // PDF files begin with "%PDF-"
-      return buf.subarray(0, 4).toString('ascii') === '%PDF';
-    }
-    if (ext === '.docx') {
-      // DOCX (ZIP archive) begins with PK\x03\x04
-      return buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
-    }
-    if (ext === '.doc') {
-      // DOC (OLE Compound File) begins with D0 CF 11 E0 A1 B1 1A E1
-      return (
-        buf[0] === 0xd0 &&
-        buf[1] === 0xcf &&
-        buf[2] === 0x11 &&
-        buf[3] === 0xe0
-      );
-    }
-    return false;
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
+  if (ext === '.pdf') {
+    return buf.subarray(0, 4).toString('ascii') === '%PDF';
   }
+  if (ext === '.docx') {
+    return buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04;
+  }
+  if (ext === '.doc') {
+    return buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0;
+  }
+  return false;
 }
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOADS_DIR),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.pdf';
-    const safeName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt}`;
-    cb(null, safeName);
-  },
-});
-
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
@@ -106,30 +68,53 @@ function removeFileQuietly(filePath) {
   }
 }
 
+export function isResumeFileAvailable(resumeDoc) {
+  if (Buffer.isBuffer(resumeDoc?.fileData) && resumeDoc.fileData.length > 0) {
+    return true;
+  }
+  if (resumeDoc?.storedName) {
+    const safeStored = path.basename(resumeDoc.storedName);
+    const filePath = path.resolve(UPLOADS_DIR, safeStored);
+    return filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath);
+  }
+  return false;
+}
+
+function serializeResume(resumeDoc, fileAvailable) {
+  const obj = typeof resumeDoc.toObject === 'function' ? resumeDoc.toObject() : { ...resumeDoc };
+  delete obj.fileData;
+  return {
+    ...obj,
+    fileAvailable,
+  };
+}
+
 router.get('/', async (req, res, next) => {
   try {
-    const resumes = await Resume.find({ ownerId: req.user._id }).sort({ isDefault: -1, createdAt: -1 });
-    res.json(resumes);
+    const resumes = await Resume.find({ ownerId: req.user._id })
+      .select('+fileData')
+      .sort({ isDefault: -1, createdAt: -1 });
+    res.json(resumes.map((r) => serializeResume(r, isResumeFileAvailable(r))));
   } catch (err) {
     next(err);
   }
 });
 
 router.post('/', uploadLimiter, upload.single('file'), async (req, res, next) => {
-  const uploadedPath = req.file ? path.resolve(UPLOADS_DIR, path.basename(req.file.filename)) : '';
   try {
-    if (!req.file) {
+    if (!req.file || !req.file.buffer) {
       return res.status(400).json({ error: 'Please select a PDF or DOCX file to upload.' });
     }
 
     const ext = path.extname(req.file.originalname || '').toLowerCase();
-    if (!hasValidMagicBytes(uploadedPath, ext)) {
-      removeFileQuietly(uploadedPath);
+    if (!hasValidMagicBytes(req.file.buffer, ext)) {
       return res.status(400).json({
         error: 'Uploaded file contents do not match a valid PDF, DOC, or DOCX document.',
       });
     }
 
+    const safeExt = ALLOWED_EXTENSIONS.has(ext) ? ext : '.pdf';
+    const storedName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${safeExt}`;
     const safeOriginalName = sanitizeFilename(req.file.originalname);
     const existingCount = await Resume.countDocuments({ ownerId: req.user._id });
     const isDefault = req.body.isDefault === 'true' || existingCount === 0;
@@ -140,18 +125,21 @@ router.post('/', uploadLimiter, upload.single('file'), async (req, res, next) =>
     const resume = await Resume.create({
       ownerId: req.user._id,
       originalName: safeOriginalName,
-      storedName: path.basename(req.file.filename),
+      storedName,
       mimeType: req.file.mimetype || 'application/octet-stream',
       size: req.file.size,
       label: stripHeaderControlChars(
         String(req.body.label || safeOriginalName.replace(/\.[^.]+$/, ''))
       ).slice(0, 100),
       isDefault,
+      fileData: req.file.buffer,
     });
 
-    res.status(201).json(resume);
+    console.log(
+      `[resume] UPLOADED owner=${req.user._id} file="${safeOriginalName}" bytes=${req.file.size} storage=mongodb`
+    );
+    res.status(201).json(serializeResume(resume, true));
   } catch (err) {
-    removeFileQuietly(uploadedPath);
     next(err);
   }
 });
@@ -161,13 +149,15 @@ router.put('/:id/default', async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: 'Invalid resume ID' });
     }
-    const resume = await Resume.findOne({ _id: req.params.id, ownerId: req.user._id });
+    const resume = await Resume.findOne({ _id: req.params.id, ownerId: req.user._id }).select(
+      '+fileData'
+    );
     if (!resume) return res.status(404).json({ error: 'Resume not found' });
 
     await Resume.updateMany({ ownerId: req.user._id }, { $set: { isDefault: false } });
     resume.isDefault = true;
     await resume.save();
-    res.json(resume);
+    res.json(serializeResume(resume, isResumeFileAvailable(resume)));
   } catch (err) {
     next(err);
   }
@@ -178,17 +168,30 @@ router.get('/:id/download', async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: 'Invalid resume ID' });
     }
-    const resume = await Resume.findOne({ _id: req.params.id, ownerId: req.user._id });
+    const resume = await Resume.findOne({ _id: req.params.id, ownerId: req.user._id }).select(
+      '+fileData'
+    );
     if (!resume) return res.status(404).json({ error: 'Resume not found' });
+
+    const filename = sanitizeFilename(resume.originalName);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (Buffer.isBuffer(resume.fileData) && resume.fileData.length > 0) {
+      res.setHeader('Content-Type', resume.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', String(resume.fileData.length));
+      return res.send(resume.fileData);
+    }
 
     const safeStored = path.basename(resume.storedName);
     const filePath = path.resolve(UPLOADS_DIR, safeStored);
     if (!filePath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(filePath)) {
-      return res.status(404).json({ error: 'Resume file is missing on disk.' });
+      return res
+        .status(404)
+        .json({ error: 'Resume file is missing. Please re-upload it in Settings.' });
     }
 
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.download(filePath, sanitizeFilename(resume.originalName));
+    return res.download(filePath, filename);
   } catch (err) {
     next(err);
   }

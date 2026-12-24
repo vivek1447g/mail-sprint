@@ -14,6 +14,7 @@ const resumeSchema = new mongoose.Schema(
     size: { type: Number, required: true },
     label: { type: String, default: '', trim: true, maxlength: 100 },
     isDefault: { type: Boolean, default: false },
+    fileData: { type: Buffer, default: null, select: false },
   },
   { timestamps: true }
 );

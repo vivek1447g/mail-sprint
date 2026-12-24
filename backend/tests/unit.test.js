@@ -25,6 +25,7 @@ import {
 } from '../src/services/mailer.js';
 import { isAllowedOrigin } from '../src/middleware/security.js';
 import { getHealthCronUrl } from '../src/services/healthCron.js';
+import { extractJsonFromText } from '../src/services/ai.js';
 
 describe('crypto service', () => {
   it('round-trips encryption and decryption', () => {
@@ -236,5 +237,19 @@ describe('healthCron URL resolution', () => {
       if (prevRender === undefined) delete process.env.RENDER_EXTERNAL_URL;
       else process.env.RENDER_EXTERNAL_URL = prevRender;
     }
+  });
+});
+
+describe('AI JSON parsing helper', () => {
+  it('parses raw and markdown-fenced JSON cleanly', () => {
+    assert.deepEqual(extractJsonFromText('{"subject":"Hi","body":"Test"}'), {
+      subject: 'Hi',
+      body: 'Test',
+    });
+    assert.deepEqual(
+      extractJsonFromText('```json\n{"contacts":[{"email":"hr@acme.com"}]}\n```'),
+      { contacts: [{ email: 'hr@acme.com' }] }
+    );
+    assert.throws(() => extractJsonFromText(''));
   });
 });

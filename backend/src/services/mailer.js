@@ -388,23 +388,51 @@ export async function processCampaignInBackground(campaignId) {
       return;
     }
 
-    // Prepare attachment if selected (verify ownership & path stays strictly inside UPLOADS_DIR)
+    // Prepare attachment if selected (prefer MongoDB fileData; fallback to legacy disk file)
     const attachments = [];
     if (campaign.resumeId) {
-      const resume = await Resume.findOne({ _id: campaign.resumeId, ownerId: campaign.ownerId });
+      const resume = await Resume.findOne({
+        _id: campaign.resumeId,
+        ownerId: campaign.ownerId,
+      }).select('+fileData');
       if (resume) {
-        const safeStored = path.basename(resume.storedName);
-        const filePath = path.resolve(UPLOADS_DIR, safeStored);
-        if (filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath)) {
+        const safeFilename = stripHeaderControlChars(resume.originalName).replace(
+          /["\\/:*?<>|]/g,
+          '_'
+        );
+        if (Buffer.isBuffer(resume.fileData) && resume.fileData.length > 0) {
           attachments.push({
-            filename: stripHeaderControlChars(resume.originalName).replace(/["\\/:*?<>|]/g, '_'),
-            path: filePath,
+            filename: safeFilename,
+            content: resume.fileData,
             contentType: resume.mimeType,
           });
         } else {
-          console.warn(
-            `[mailer] Resume file missing on disk for campaign=${id} resume=${safeStored}`
-          );
+          const safeStored = path.basename(resume.storedName);
+          const filePath = path.resolve(UPLOADS_DIR, safeStored);
+          if (filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath)) {
+            attachments.push({
+              filename: safeFilename,
+              path: filePath,
+              contentType: resume.mimeType,
+            });
+          } else {
+            const missingMsg =
+              'Selected resume file is missing. Please re-upload it in Settings before sending.';
+            console.error(
+              `[mailer] FAILED campaign=${id} reason="Resume file missing" resume=${safeStored} (${new Date().toISOString()})`
+            );
+            campaign.status = 'failed';
+            campaign.completedAt = new Date();
+            for (const r of campaign.recipients) {
+              if (r.status === 'pending' || r.status === 'sending') {
+                r.status = 'failed';
+                r.error = missingMsg;
+              }
+            }
+            campaign.failedCount = campaign.recipients.filter((r) => r.status === 'failed').length;
+            await campaign.save();
+            return;
+          }
         }
       }
     }
@@ -454,7 +482,7 @@ export async function processCampaignInBackground(campaignId) {
           recipient.messageId = `dry-run-${Date.now()}-${i}`;
           recipient.error = '';
           console.log(
-            `[mailer] SIMULATED campaign=${id} to=${recipient.email} subject="${renderedSubject}" (${recipient.sentAt.toISOString()})`
+            `[mailer] SIMULATED campaign=${id} to=${recipient.email} subject="${renderedSubject}" attachments=${attachments.length} (${recipient.sentAt.toISOString()})`
           );
         } else {
           const { info, error } = await sendEmail({
@@ -476,7 +504,7 @@ export async function processCampaignInBackground(campaignId) {
           recipient.messageId = info?.id || '';
           recipient.error = '';
           console.log(
-            `[mailer] SENT campaign=${id} to=${recipient.email} subject="${renderedSubject}" messageId=${recipient.messageId || 'n/a'} via=gmail-api (${recipient.sentAt.toISOString()})`
+            `[mailer] SENT campaign=${id} to=${recipient.email} subject="${renderedSubject}" attachments=${attachments.length} messageId=${recipient.messageId || 'n/a'} via=gmail-api (${recipient.sentAt.toISOString()})`
           );
         }
 

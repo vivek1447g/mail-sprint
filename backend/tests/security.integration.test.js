@@ -336,11 +336,37 @@ describe('File upload security (MIME spoofing & magic bytes)', () => {
     assert.ok(!uploaded.originalName.includes('..'));
     assert.ok(!uploaded.originalName.includes('"'));
     assert.ok(!uploaded.storedName.includes('/'));
+    assert.equal(uploaded.fileAvailable, true);
+    assert.equal(uploaded.fileData, undefined);
 
     const dlRes = await authedFetch(`${baseUrl}/api/resumes/${uploaded._id}/download`);
     assert.equal(dlRes.status, 200);
     assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
     assert.match(dlRes.headers.get('content-disposition') || '', /attachment/i);
+    const dlText = await dlRes.text();
+    assert.equal(dlText, minimalPdf);
+
+    // Verify a resume missing both MongoDB fileData and disk bytes is rejected loudly on send
+    const missingResume = await Resume.create({
+      ownerId: testUser._id,
+      originalName: 'ghost.pdf',
+      storedName: `missing-${Date.now()}.pdf`,
+      mimeType: 'application/pdf',
+      size: 100,
+    });
+    const badSendRes = await authedFetch(`${baseUrl}/api/campaigns/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subject: 'Resume check',
+        body: 'Test body',
+        mode: 'dry-run',
+        resumeId: String(missingResume._id),
+        recipients: [{ email: 'hr@example.test' }],
+      }),
+    });
+    assert.equal(badSendRes.status, 400);
+    await Resume.findByIdAndDelete(missingResume._id);
 
     const delRes = await authedFetch(`${baseUrl}/api/resumes/${uploaded._id}`, { method: 'DELETE' });
     assert.equal(delRes.status, 200);
@@ -452,5 +478,33 @@ describe('Settings OAuth2 secret masking', () => {
     assert.equal(json.gmail.encryptedRefreshToken, undefined);
     assert.ok(!JSON.stringify(json).includes('super-secret'));
     assert.ok(!JSON.stringify(json).includes('0g-test-refresh'));
+  });
+});
+
+describe('AI assistant endpoints security & validation', () => {
+  it('requires auth, reports status, and fails gracefully when GEMINI_API_KEY is unset', async () => {
+    const unauth = await fetch(`${baseUrl}/api/ai/status`);
+    assert.equal(unauth.status, 401);
+
+    const prevKey = process.env.GEMINI_API_KEY;
+    try {
+      delete process.env.GEMINI_API_KEY;
+      const statusRes = await authedFetch(`${baseUrl}/api/ai/status`);
+      assert.equal(statusRes.status, 200);
+      const status = await statusRes.json();
+      assert.equal(status.configured, false);
+      assert.equal(status.provider, 'gemini');
+
+      const genRes = await authedFetch(`${baseUrl}/api/ai/generate-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Node.js internship mail' }),
+      });
+      assert.equal(genRes.status, 400);
+      const genErr = await genRes.json();
+      assert.match(genErr.error, /GEMINI_API_KEY/i);
+    } finally {
+      if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+    }
   });
 });

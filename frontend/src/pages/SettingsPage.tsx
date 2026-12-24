@@ -242,6 +242,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   <p className="truncate text-xs font-bold text-slate-900">{r.originalName}</p>
                   <p className="text-[11px] text-slate-500">
                     {formatBytes(r.size)} {r.isDefault ? '· Default attachment' : ''}
+                    {r.fileAvailable === false && (
+                      <span className="ml-1.5 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                        File missing — re-upload
+                      </span>
+                    )}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
