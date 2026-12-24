@@ -11,12 +11,17 @@ import {
   Sliders,
   Download,
   Link2,
+  LogOut,
+  KeyRound,
 } from 'lucide-react';
-import type { AppSettings, ResumeFile } from '../types';
+import type { AppSettings, AuthUser, ResumeFile } from '../types';
 import { api, API_BASE_URL } from '../api';
 import { formatBytes } from '../utils/emails';
 
 interface SettingsPageProps {
+  authUser: AuthUser;
+  onLogout: () => Promise<void>;
+  onChangePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   settings: AppSettings;
   resumes: ResumeFile[];
   onSaveSettings: (payload: {
@@ -36,6 +41,9 @@ interface SettingsPageProps {
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
+  authUser,
+  onLogout,
+  onChangePassword,
   settings,
   resumes,
   onSaveSettings,
@@ -64,6 +72,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [connecting, setConnecting] = useState(false);
   const [callbackUri, setCallbackUri] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [showPasswordForm, setShowPasswordForm] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [changingPassword, setChangingPassword] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -243,13 +255,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <Star className="h-3.5 w-3.5" />
                     </button>
                   )}
-                  <a
-                    href={`${API_BASE_URL}/api/resumes/${r._id}/download`}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await api.downloadResume(r._id, r.originalName);
+                      } catch (err) {
+                        notify(err instanceof Error ? err.message : 'Download failed', 'error');
+                      }
+                    }}
                     className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600"
                     title="Download"
                   >
                     <Download className="h-3.5 w-3.5" />
-                  </a>
+                  </button>
                   <button
                     type="button"
                     onClick={() => onDeleteResume(r._id)}
@@ -529,6 +548,81 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <Save className="h-4.5 w-4.5" />
         {saving ? 'Saving Settings...' : 'Save All Settings'}
       </button>
+
+      {/* 5. Account & Multi-Device Session */}
+      <section className="rounded-3xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-slate-900">Account</h3>
+            <p className="truncate text-xs text-slate-500">
+              {authUser.name} · {authUser.email}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPasswordForm((prev) => !prev)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-700"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              Password
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          </div>
+        </div>
+
+        {showPasswordForm && (
+          <form
+            className="mt-3 space-y-2.5 border-t border-slate-100 pt-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setChangingPassword(true);
+              try {
+                await onChangePassword(currentPassword, newPassword);
+                setCurrentPassword('');
+                setNewPassword('');
+                setShowPasswordForm(false);
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Password update failed', 'error');
+              } finally {
+                setChangingPassword(false);
+              }
+            }}
+          >
+            <input
+              type="password"
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="Current password"
+              className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="New password (min 8 chars)"
+              className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={changingPassword}
+              className="h-10 w-full rounded-xl bg-slate-900 text-xs font-bold text-white disabled:opacity-60"
+            >
+              {changingPassword ? 'Updating...' : 'Update Password'}
+            </button>
+          </form>
+        )}
+      </section>
     </div>
   );
 };

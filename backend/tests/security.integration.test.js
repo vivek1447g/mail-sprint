@@ -8,15 +8,38 @@ import { Contact } from '../src/models/Contact.js';
 import { Campaign } from '../src/models/Campaign.js';
 import { Resume } from '../src/models/Resume.js';
 import { Settings } from '../src/models/Settings.js';
+import { User } from '../src/models/User.js';
+import { hashPassword, signAuthToken } from '../src/services/auth.js';
 
 let server;
 let baseUrl;
 let originalSettingsSnapshot;
+let testUser;
+let authHeaders;
+
+function authedFetch(url, options = {}) {
+  return fetch(url, {
+    ...options,
+    headers: {
+      ...authHeaders,
+      ...(options.headers || {}),
+    },
+  });
+}
 
 before(async () => {
   process.env.NODE_ENV = 'test';
   await connectDB();
   originalSettingsSnapshot = await Settings.findOne({ singletonKey: 'default' }).lean();
+  testUser = await User.create({
+    name: 'Test Owner',
+    email: `sec-owner-${Date.now()}@example.test`,
+    passwordHash: hashPassword('TestPassword!123'),
+    role: 'owner',
+  });
+  const token = signAuthToken(testUser);
+  authHeaders = { Authorization: `Bearer ${token}` };
+
   const app = createApp();
   await new Promise((resolve) => {
     server = app.listen(0, '127.0.0.1', () => {
@@ -33,6 +56,9 @@ after(async () => {
     await Settings.replaceOne({ singletonKey: 'default' }, originalSettingsSnapshot, {
       upsert: true,
     });
+  }
+  if (testUser?._id) {
+    await User.findByIdAndDelete(testUser._id);
   }
   if (server) {
     await new Promise((resolve) => server.close(resolve));
@@ -58,6 +84,59 @@ describe('Security headers & CORS hardening', () => {
   });
 });
 
+describe('Authentication & multi-device session security', () => {
+  it('blocks unauthenticated access to protected APIs with 401', async () => {
+    for (const url of ['/api/templates', '/api/contacts', '/api/campaigns', '/api/settings', '/api/resumes']) {
+      const res = await fetch(`${baseUrl}${url}`);
+      assert.equal(res.status, 401, `Expected 401 for unauthenticated GET ${url}`);
+    }
+  });
+
+  it('logs in across devices, rejects wrong password, blocks closed signup, and logs out', async () => {
+    const statusRes = await fetch(`${baseUrl}/api/auth/status`);
+    assert.equal(statusRes.status, 200);
+    const status = await statusRes.json();
+    assert.equal(status.hasAccount, true);
+
+    const badLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: testUser.email, password: 'WrongPassword!' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: testUser.email, password: 'TestPassword!123' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginData = await loginRes.json();
+    assert.ok(loginData.token);
+    assert.equal(loginData.user.email, testUser.email);
+    assert.equal(loginData.user.passwordHash, undefined);
+
+    const meRes = await fetch(`${baseUrl}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${loginData.token}` },
+    });
+    assert.equal(meRes.status, 200);
+
+    const closedSignup = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Stranger',
+        email: `stranger-${Date.now()}@example.test`,
+        password: 'SomePassword123',
+      }),
+    });
+    assert.equal(closedSignup.status, 403);
+
+    const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' });
+    assert.equal(logoutRes.status, 200);
+  });
+});
+
 describe('Input validation & injection defenses', () => {
   it('rejects invalid Mongo ObjectIds across routes with 400 (no 500 stack leak)', async () => {
     for (const [method, url] of [
@@ -67,7 +146,7 @@ describe('Input validation & injection defenses', () => {
       ['GET', '/api/campaigns/not-an-id'],
       ['GET', '/api/resumes/not-an-id/download'],
     ]) {
-      const res = await fetch(`${baseUrl}${url}`, { method });
+      const res = await authedFetch(`${baseUrl}${url}`, { method });
       assert.equal(res.status, 400, `Expected 400 for ${method} ${url}, got ${res.status}`);
       const json = await res.json();
       assert.ok(!json.stack);
@@ -75,14 +154,14 @@ describe('Input validation & injection defenses', () => {
   });
 
   it('ignores NoSQL query operator objects in contact filters', async () => {
-    const res = await fetch(`${baseUrl}/api/contacts?group[$ne]=foo&search[$gt]=bar`);
+    const res = await authedFetch(`${baseUrl}/api/contacts?group[$ne]=foo&search[$gt]=bar`);
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.ok(Array.isArray(data));
   });
 
   it('rejects spoofed bulk-delete IDs', async () => {
-    const res = await fetch(`${baseUrl}/api/contacts/bulk-delete`, {
+    const res = await authedFetch(`${baseUrl}/api/contacts/bulk-delete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: ['not-valid-id'] }),
@@ -91,14 +170,14 @@ describe('Input validation & injection defenses', () => {
   });
 
   it('rejects header-injected email addresses on contacts & campaigns', async () => {
-    const cRes = await fetch(`${baseUrl}/api/contacts`, {
+    const cRes = await authedFetch(`${baseUrl}/api/contacts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'hr@acme.com\r\nBcc: evil@attacker.com' }),
     });
     assert.equal(cRes.status, 400);
 
-    const campRes = await fetch(`${baseUrl}/api/campaigns/send`, {
+    const campRes = await authedFetch(`${baseUrl}/api/campaigns/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -113,7 +192,7 @@ describe('Input validation & injection defenses', () => {
 
   it('rejects invalid redirectUri and header-injected fromEmail in Gmail settings', async () => {
     for (const badUri of ['javascript:alert(1)', 'ftp://evil.com/cb', 'not-a-url']) {
-      const res = await fetch(`${baseUrl}/api/settings`, {
+      const res = await authedFetch(`${baseUrl}/api/settings`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ gmail: { redirectUri: badUri } }),
@@ -121,7 +200,7 @@ describe('Input validation & injection defenses', () => {
       assert.equal(res.status, 400, `Expected 400 for redirectUri ${badUri}`);
     }
 
-    const badFrom = await fetch(`${baseUrl}/api/settings`, {
+    const badFrom = await authedFetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ gmail: { fromEmail: 'a@b.com\r\nBcc: x@y.com' } }),
@@ -136,7 +215,7 @@ describe('File upload security (MIME spoofing & magic bytes)', () => {
     const blob = new Blob(['<script>alert(1)</script>'], { type: 'application/pdf' });
     fd.append('file', blob, 'evil.html');
 
-    const res = await fetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
+    const res = await authedFetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
     assert.equal(res.status, 400);
   });
 
@@ -145,7 +224,7 @@ describe('File upload security (MIME spoofing & magic bytes)', () => {
     const blob = new Blob(['MZ fake executable contents'], { type: 'application/pdf' });
     fd.append('file', blob, 'fake.pdf');
 
-    const res = await fetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
+    const res = await authedFetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
     assert.equal(res.status, 400);
     const json = await res.json();
     assert.match(json.error, /do not match a valid PDF/i);
@@ -157,19 +236,19 @@ describe('File upload security (MIME spoofing & magic bytes)', () => {
     const blob = new Blob([minimalPdf], { type: 'application/pdf' });
     fd.append('file', blob, '../evil"resume.pdf');
 
-    const uploadRes = await fetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
+    const uploadRes = await authedFetch(`${baseUrl}/api/resumes`, { method: 'POST', body: fd });
     assert.equal(uploadRes.status, 201);
     const uploaded = await uploadRes.json();
     assert.ok(!uploaded.originalName.includes('..'));
     assert.ok(!uploaded.originalName.includes('"'));
     assert.ok(!uploaded.storedName.includes('/'));
 
-    const dlRes = await fetch(`${baseUrl}/api/resumes/${uploaded._id}/download`);
+    const dlRes = await authedFetch(`${baseUrl}/api/resumes/${uploaded._id}/download`);
     assert.equal(dlRes.status, 200);
     assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
     assert.match(dlRes.headers.get('content-disposition') || '', /attachment/i);
 
-    const delRes = await fetch(`${baseUrl}/api/resumes/${uploaded._id}`, { method: 'DELETE' });
+    const delRes = await authedFetch(`${baseUrl}/api/resumes/${uploaded._id}`, { method: 'DELETE' });
     assert.equal(delRes.status, 200);
     assert.equal(await Resume.findById(uploaded._id), null);
   });
@@ -178,7 +257,7 @@ describe('File upload security (MIME spoofing & magic bytes)', () => {
 describe('End-to-end contact & dry-run campaign lifecycle', () => {
   it('creates contact, runs dry-run campaign, blocks delete while active, then cleans up', async () => {
     const email = `sec-test-${Date.now()}@example.test`;
-    const cRes = await fetch(`${baseUrl}/api/contacts`, {
+    const cRes = await authedFetch(`${baseUrl}/api/contacts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, name: 'Test\r\nHR', company: 'SafeCorp' }),
@@ -187,7 +266,7 @@ describe('End-to-end contact & dry-run campaign lifecycle', () => {
     const contact = await cRes.json();
     assert.equal(contact.name, 'Test HR');
 
-    const campRes = await fetch(`${baseUrl}/api/campaigns/send`, {
+    const campRes = await authedFetch(`${baseUrl}/api/campaigns/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -207,7 +286,7 @@ describe('End-to-end contact & dry-run campaign lifecycle', () => {
     let finalCamp = campaign;
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 150));
-      const p = await fetch(`${baseUrl}/api/campaigns/${campaign._id}`);
+      const p = await authedFetch(`${baseUrl}/api/campaigns/${campaign._id}`);
       finalCamp = await p.json();
       if (['completed', 'partial', 'failed'].includes(finalCamp.status)) break;
     }
@@ -221,7 +300,7 @@ describe('End-to-end contact & dry-run campaign lifecycle', () => {
 
   it('auto-saves newly added campaign recipients to Contacts without duplicating existing ones', async () => {
     const newEmail = `autosave-${Date.now()}@example.test`;
-    const campRes = await fetch(`${baseUrl}/api/campaigns/send`, {
+    const campRes = await authedFetch(`${baseUrl}/api/campaigns/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -243,7 +322,7 @@ describe('End-to-end contact & dry-run campaign lifecycle', () => {
     // Wait briefly so background runner finishes before cleanup
     for (let i = 0; i < 20; i++) {
       await new Promise((r) => setTimeout(r, 100));
-      const p = await fetch(`${baseUrl}/api/campaigns/${campaign._id}`);
+      const p = await authedFetch(`${baseUrl}/api/campaigns/${campaign._id}`);
       const c = await p.json();
       if (['completed', 'partial', 'failed'].includes(c.status)) break;
     }
@@ -255,7 +334,7 @@ describe('End-to-end contact & dry-run campaign lifecycle', () => {
 
 describe('Settings OAuth2 secret masking', () => {
   it('encrypts Gmail clientSecret and refreshToken and never exposes them in API responses', async () => {
-    const putRes = await fetch(`${baseUrl}/api/settings`, {
+    const putRes = await authedFetch(`${baseUrl}/api/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

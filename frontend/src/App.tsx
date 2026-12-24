@@ -8,10 +8,13 @@ import {
   Mail,
   Loader2,
   AlertCircle,
+  LogOut,
 } from 'lucide-react';
-import { api } from './api';
+import { api, clearAuthToken, setAuthToken, setUnauthorizedHandler } from './api';
 import type {
   AppSettings,
+  AuthStatus,
+  AuthUser,
   Campaign,
   Contact,
   EmailTemplate,
@@ -20,6 +23,7 @@ import type {
   TabKey,
 } from './types';
 import { ToastContainer, type ToastItem } from './components/Toast';
+import { AuthPage } from './pages/AuthPage';
 import { QuickSendPage } from './pages/QuickSendPage';
 import { TemplatesPage } from './pages/TemplatesPage';
 import { ContactsPage } from './pages/ContactsPage';
@@ -35,6 +39,10 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof Send }> = [
 ];
 
 export default function App() {
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>({ hasAccount: true, openSignup: false });
+
   const [activeTab, setActiveTab] = useState<TabKey>('send');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -92,9 +100,63 @@ export default function App() {
     }
   }, []);
 
+  const handleLogout = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore network error on logout
+    }
+    clearAuthToken();
+    setAuthUser(null);
+    setAuthStatus((prev) => ({ ...prev, hasAccount: true }));
+    setTemplates([]);
+    setContacts([]);
+    setCampaigns([]);
+    setResumes([]);
+    setSettings(null);
+    setActiveCampaign(null);
+    setRecipients([]);
+    setActiveTab('send');
+  }, []);
+
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearAuthToken();
+      setAuthUser(null);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function bootstrapAuth() {
+      setAuthChecking(true);
+      try {
+        const status = await api.authStatus();
+        if (!cancelled) setAuthStatus(status);
+        try {
+          const { user } = await api.me();
+          if (!cancelled) setAuthUser(user);
+        } catch {
+          clearAuthToken();
+          if (!cancelled) setAuthUser(null);
+        }
+      } catch {
+        if (!cancelled) setAuthUser(null);
+      } finally {
+        if (!cancelled) setAuthChecking(false);
+      }
+    }
+    void bootstrapAuth();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) return;
     loadInitialData();
-  }, [loadInitialData]);
+  }, [authUser, loadInitialData]);
 
   // Poll active campaign while queued or sending
   useEffect(() => {
@@ -201,6 +263,27 @@ export default function App() {
     }
   };
 
+  if (authChecking) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 text-slate-500">
+        <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
+        <p className="mt-3 text-sm font-medium">Checking session...</p>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthPage
+        authStatus={authStatus}
+        onAuthenticated={(user) => {
+          setAuthStatus((prev) => ({ ...prev, hasAccount: true }));
+          setAuthUser(user);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="min-h-dvh bg-slate-50 text-slate-900">
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
@@ -220,7 +303,28 @@ export default function App() {
         <nav className="flex-1 space-y-1 p-3">
           {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
             const active = activeTab === key;
-            return (
+            if (authChecking) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 text-slate-500">
+        <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
+        <p className="mt-3 text-sm font-medium">Checking session...</p>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthPage
+        authStatus={authStatus}
+        onAuthenticated={(user) => {
+          setAuthStatus((prev) => ({ ...prev, hasAccount: true }));
+          setAuthUser(user);
+        }}
+      />
+    );
+  }
+
+  return (
               <button
                 key={key}
                 type="button"
@@ -261,6 +365,14 @@ export default function App() {
                 {settings.gmail.user || 'Add Gmail OAuth2 keys in Settings'}
               </p>
             </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-rose-600"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
           </div>
         )}
       </aside>
@@ -498,6 +610,14 @@ export default function App() {
 
             {activeTab === 'settings' && (
               <SettingsPage
+                authUser={authUser}
+                onLogout={handleLogout}
+                onChangePassword={async (currentPassword, newPassword) => {
+                  const res = await api.changePassword({ currentPassword, newPassword });
+                  setAuthToken(res.token);
+                  setAuthUser(res.user);
+                  notify('Password updated', 'success');
+                }}
                 settings={settings}
                 resumes={resumes}
                 onSaveSettings={async (payload) => {
@@ -557,7 +677,28 @@ export default function App() {
         <div className="mx-auto grid max-w-lg grid-cols-5">
           {NAV_ITEMS.map(({ key, label, icon: Icon }) => {
             const active = activeTab === key;
-            return (
+            if (authChecking) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-slate-50 text-slate-500">
+        <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
+        <p className="mt-3 text-sm font-medium">Checking session...</p>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <AuthPage
+        authStatus={authStatus}
+        onAuthenticated={(user) => {
+          setAuthStatus((prev) => ({ ...prev, hasAccount: true }));
+          setAuthUser(user);
+        }}
+      />
+    );
+  }
+
+  return (
               <button
                 key={key}
                 type="button"

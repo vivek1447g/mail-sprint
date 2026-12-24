@@ -1,5 +1,7 @@
 import type {
   AppSettings,
+  AuthStatus,
+  AuthUser,
   Campaign,
   Contact,
   EmailTemplate,
@@ -9,19 +11,61 @@ import type {
 
 export const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
+const TOKEN_STORAGE_KEY = 'mailsprint_auth_token';
+let unauthorizedHandler: (() => void) | null = null;
+
+export function getAuthToken(): string {
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setAuthToken(token: string) {
+  try {
+    if (token) window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthToken() {
+  setAuthToken('');
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null) {
+  unauthorizedHandler = handler;
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const isFormData = options?.body instanceof FormData;
   const fullUrl = url.startsWith('http') ? url : `${API_BASE_URL}${url}`;
+  const token = getAuthToken();
+
   const res = await fetch(fullUrl, {
     ...options,
+    credentials: 'include',
     headers: {
       ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options?.headers || {}),
     },
   });
 
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : null;
+
+  if (
+    res.status === 401 &&
+    !url.startsWith('/api/auth/login') &&
+    !url.startsWith('/api/auth/register') &&
+    !url.startsWith('/api/auth/change-password') &&
+    unauthorizedHandler
+  ) {
+    unauthorizedHandler();
+  }
 
   if (!res.ok) {
     const message =
@@ -35,6 +79,26 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 export const api = {
   // Health
   health: () => request<{ ok: boolean; dbState: string }>('/api/health'),
+
+  // Auth
+  authStatus: () => request<AuthStatus>('/api/auth/status'),
+  me: () => request<{ user: AuthUser }>('/api/auth/me'),
+  login: (payload: { email: string; password: string }) =>
+    request<{ token: string; user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  register: (payload: { name: string; email: string; password: string }) =>
+    request<{ token: string; user: AuthUser }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  changePassword: (payload: { currentPassword: string; newPassword: string }) =>
+    request<{ ok: boolean; token: string; user: AuthUser }>('/api/auth/change-password', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 
   // Templates
   getTemplates: () => request<EmailTemplate[]>('/api/templates'),
@@ -159,4 +223,23 @@ export const api = {
     request<ResumeFile>(`/api/resumes/${id}/default`, { method: 'PUT' }),
   deleteResume: (id: string) =>
     request<{ deleted: boolean }>(`/api/resumes/${id}`, { method: 'DELETE' }),
+  downloadResume: async (id: string, filename: string) => {
+    const token = getAuthToken();
+    const res = await fetch(`${API_BASE_URL}/api/resumes/${id}/download`, {
+      credentials: 'include',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) {
+      throw new Error('Failed to download resume file.');
+    }
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
 };

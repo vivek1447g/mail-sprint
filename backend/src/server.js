@@ -6,11 +6,13 @@ import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
 import { connectDB } from "./config/db.js";
+import authRouter from "./routes/auth.js";
 import templatesRouter from "./routes/templates.js";
 import contactsRouter from "./routes/contacts.js";
 import campaignsRouter from "./routes/campaigns.js";
 import settingsRouter from "./routes/settings.js";
 import resumesRouter from "./routes/resumes.js";
+import { requireAuth, settingsAuthGate } from "./middleware/auth.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 import { isAllowedOrigin, securityHeaders } from "./middleware/security.js";
 import { startHealthCron } from "./services/healthCron.js";
@@ -43,7 +45,8 @@ export function createApp() {
         return callback(err);
       },
       methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-      allowedHeaders: ["Content-Type"],
+      allowedHeaders: ["Content-Type", "Authorization"],
+      credentials: true,
     }),
   );
 
@@ -58,11 +61,12 @@ export function createApp() {
     });
   });
 
-  app.use("/api/templates", templatesRouter);
-  app.use("/api/contacts", contactsRouter);
-  app.use("/api/campaigns", campaignsRouter);
-  app.use("/api/settings", settingsRouter);
-  app.use("/api/resumes", resumesRouter);
+  app.use("/api/auth", authRouter);
+  app.use("/api/templates", requireAuth, templatesRouter);
+  app.use("/api/contacts", requireAuth, contactsRouter);
+  app.use("/api/campaigns", requireAuth, campaignsRouter);
+  app.use("/api/settings", settingsAuthGate, settingsRouter);
+  app.use("/api/resumes", requireAuth, resumesRouter);
 
   // Serve production frontend build if present
   const distDir = path.resolve(__dirname, "../../frontend/dist");

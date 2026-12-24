@@ -2,6 +2,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { encryptSecret, decryptSecret } from '../src/services/crypto.js';
 import {
+  hashPassword,
+  verifyPassword,
+  signAuthToken,
+  verifyAuthToken,
+} from '../src/services/auth.js';
+import {
   isValidEmail,
   isSafeSmtpHost,
   normalizeRecipients,
@@ -43,6 +49,34 @@ describe('crypto service', () => {
     const [iv, tag, data] = valid.split(':');
     const flipped = data.slice(0, -1) + (data.endsWith('0') ? '1' : '0');
     assert.equal(decryptSecret(`${iv}:${tag}:${flipped}`), '');
+  });
+});
+
+describe('auth password & JWT utilities', () => {
+  it('hashes and verifies passwords with timing-safe comparison', () => {
+    const hash = hashPassword('StrongPass!123');
+    assert.ok(hash.includes(':'));
+    assert.ok(!hash.includes('StrongPass!123'));
+    assert.equal(verifyPassword('StrongPass!123', hash), true);
+    assert.equal(verifyPassword('WrongPass!123', hash), false);
+    assert.equal(verifyPassword('StrongPass!123', 'malformed'), false);
+  });
+
+  it('signs and verifies HS256 JWT tokens and rejects tampering', () => {
+    const token = signAuthToken({
+      _id: '507f1f77bcf86cd799439011',
+      email: 'owner@example.com',
+      name: 'Owner',
+      role: 'owner',
+    });
+    const decoded = verifyAuthToken(token);
+    assert.equal(decoded.sub, '507f1f77bcf86cd799439011');
+    assert.equal(decoded.email, 'owner@example.com');
+    assert.equal(decoded.role, 'owner');
+
+    const tampered = `${token.slice(0, -2)}${token.endsWith('aa') ? 'bb' : 'aa'}`;
+    assert.equal(verifyAuthToken(tampered), null);
+    assert.equal(verifyAuthToken('not.a.jwt'), null);
   });
 });
 

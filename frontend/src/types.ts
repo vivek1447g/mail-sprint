@@ -123,4 +123,18 @@ export interface AppSettings {
   sending: SendingSettings;
 }
 
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: 'owner' | 'user';
+  lastLoginAt: string | null;
+  createdAt: string | null;
+}
+
+export interface AuthStatus {
+  hasAccount: boolean;
+  openSignup: boolean;
+}
+
 export type TabKey = 'send' | 'templates' | 'contacts' | 'history' | 'settings';
